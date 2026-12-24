@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -20,11 +21,25 @@ var ctx = context.Background()
 
 func open(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "segments"))
+	return openAt(t, filepath.Join(t.TempDir(), "segments"))
+}
+
+// openAt opens a store that is closed when the test ends.
+func openAt(t *testing.T, dir string, opts ...Option) *Store {
+	t.Helper()
+	s, err := Open(dir, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { s.Close() })
 	return s
+}
+
+func mustClose(t *testing.T, s *Store) {
+	t.Helper()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func key(id string, seq uint64) domain.SegmentKey {
@@ -58,6 +73,9 @@ func files(t *testing.T, s *Store) []string {
 			return err
 		}
 		rel, _ := filepath.Rel(s.root, path)
+		if rel == lockName {
+			return nil
+		}
 		out = append(out, filepath.ToSlash(rel))
 		return nil
 	})
@@ -75,18 +93,16 @@ func TestRoundTrip(t *testing.T) {
 	if got := mustGet(t, s, k); !bytes.Equal(got, blob) {
 		t.Fatalf("got %q", got)
 	}
-	// A second store on the same directory sees it.
-	again, err := Open(s.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := mustGet(t, again, k); !bytes.Equal(got, blob) {
-		t.Fatalf("after reopen got %q", got)
-	}
 	// The returned slice is the caller's: appending must not reach the checksum.
 	got := mustGet(t, s, k)
 	if cap(got) != len(got) {
 		t.Errorf("blob has spare capacity %d", cap(got)-len(got))
+	}
+	// A later store on the same directory sees it.
+	mustClose(t, s)
+	again := openAt(t, s.root)
+	if got := mustGet(t, again, k); !bytes.Equal(got, blob) {
+		t.Fatalf("after reopen got %q", got)
 	}
 }
 
@@ -177,10 +193,7 @@ func TestKeysDoNotCollide(t *testing.T) {
 
 func TestHostileIDs(t *testing.T) {
 	parent := t.TempDir()
-	s, err := Open(filepath.Join(parent, "segments"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := openAt(t, filepath.Join(parent, "segments"))
 	ids := []string{
 		"../x", "../../etc/passwd", "/etc/passwd", "..", ".", "", " ", "\t\n", "a/b", `a\b`, `..\..\x`,
 		"x\x00y", "\x00", "nul\x00/../../z", "CON", "aux.seg", "a.tmp", ".hidden", "-rf", "~", "$HOME", "%2e%2e%2f",
@@ -416,10 +429,8 @@ func TestOpenRemovesOrphanTempFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	again, err := Open(s.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustClose(t, s)
+	again := openAt(t, s.root)
 	for _, o := range orphans {
 		if _, err := os.Stat(o); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s survived: %v", filepath.Base(o), err)
@@ -497,10 +508,7 @@ func TestOpenFailsOnAFile(t *testing.T) {
 
 func TestGetRefusesAnOversizedFile(t *testing.T) {
 	const limit = 4096
-	s, err := Open(filepath.Join(t.TempDir(), "segments"), WithMaxFileBytes(limit))
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := openAt(t, filepath.Join(t.TempDir(), "segments"), WithMaxFileBytes(limit))
 	k := key("doc", 1)
 	room := limit - fixedLen - len(k.ID) - len(k.Fingerprint)
 	mustPut(t, s, k, make([]byte, room)) // a file of exactly the limit is fine
@@ -516,16 +524,16 @@ func TestGetRefusesAnOversizedFile(t *testing.T) {
 
 	// A sound file one byte over the limit, written by a store with a
 	// larger limit.
-	wide, err := Open(s.root, WithMaxFileBytes(2*limit))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustClose(t, s)
+	wide := openAt(t, s.root, WithMaxFileBytes(2*limit))
 	mustPut(t, wide, k, make([]byte, room+1))
-	if _, err := s.Get(ctx, k); !errors.Is(err, domain.ErrNotFound) || !errors.Is(err, domain.ErrCorrupt) {
-		t.Fatalf("file one byte over the limit: %v", err)
-	}
 	if got := mustGet(t, wide, k); len(got) != room+1 {
 		t.Fatal("the wider store cannot read its own file")
+	}
+	mustClose(t, wide)
+	s = openAt(t, s.root, WithMaxFileBytes(limit))
+	if _, err := s.Get(ctx, k); !errors.Is(err, domain.ErrNotFound) || !errors.Is(err, domain.ErrCorrupt) {
+		t.Fatalf("file one byte over the limit: %v", err)
 	}
 	// A put within the limit replaces it.
 	mustPut(t, s, k, []byte("small again"))
@@ -556,5 +564,84 @@ func TestGetDoesNotReadAHugeSparseFile(t *testing.T) {
 	}
 	if err := s.Delete(ctx, k); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSecondOpenIsRefused(t *testing.T) {
+	s := open(t)
+	k := key("doc", 1)
+	mustPut(t, s, k, []byte("kept"))
+	// A write in flight in the first store looks like this to a second one.
+	dir, file := s.path(k)
+	inFlight := filepath.Join(dir, filepath.Base(file)+".1.tmp")
+	if err := os.WriteFile(inFlight, []byte("half written"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Open(s.root); !errors.Is(err, ErrLocked) {
+		t.Fatalf("second open: %v", err)
+	}
+	if _, err := os.Stat(inFlight); err != nil {
+		t.Fatalf("the refused open removed a temp file: %v", err)
+	}
+	if got := mustGet(t, s, k); string(got) != "kept" {
+		t.Fatalf("got %q", got)
+	}
+
+	mustClose(t, s)
+	mustClose(t, s) // closing twice is harmless
+	again := openAt(t, s.root)
+	if _, err := os.Stat(inFlight); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("open after close left the temp file: %v", err)
+	}
+	if got := mustGet(t, again, k); string(got) != "kept" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// TestOpenFromAnotherProcess runs this test binary again as a second process
+// that tries to open a directory the first one holds.
+func TestOpenFromAnotherProcess(t *testing.T) {
+	if dir := os.Getenv("SEGFS_TEST_OPEN_DIR"); dir != "" {
+		s, err := Open(dir)
+		switch {
+		case errors.Is(err, ErrLocked):
+			fmt.Println("child: locked")
+		case err != nil:
+			fmt.Println("child: error:", err)
+		default:
+			fmt.Println("child: opened")
+			s.Close()
+		}
+		return
+	}
+	child := func(dir string) string {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestOpenFromAnotherProcess$", "-test.v")
+		cmd.Env = append(os.Environ(), "SEGFS_TEST_OPEN_DIR="+dir)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("child process: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+
+	s := open(t)
+	dir, _ := s.path(key("doc", 1))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inFlight := filepath.Join(dir, "in-flight.tmp")
+	if err := os.WriteFile(inFlight, []byte("half written"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := child(s.root); !strings.Contains(out, "child: locked") {
+		t.Fatalf("second process was not refused:\n%s", out)
+	}
+	if _, err := os.Stat(inFlight); err != nil {
+		t.Fatalf("the second process removed a temp file: %v", err)
+	}
+	mustClose(t, s)
+	if out := child(s.root); !strings.Contains(out, "child: opened") {
+		t.Fatalf("second process could not open after close:\n%s", out)
 	}
 }

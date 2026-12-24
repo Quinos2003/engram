@@ -16,6 +16,9 @@
 //	blob length   uint64, then the blob
 //	checksum      uint32   CRC-32C of every byte before it
 //
+// The root also holds a file named LOCK. A store keeps an exclusive flock on
+// it from Open to Close, so one directory has one store at a time.
+//
 // The key is stored in the file so a read can tell it got the file it asked
 // for. A file that is damaged or holds another key is reported as missing, so
 // the caller rebuilds the segment and overwrites it.
@@ -40,10 +43,11 @@ import (
 )
 
 const (
-	magic   = "EGSF"
-	version = 1
-	segExt  = ".seg"
-	tmpExt  = ".tmp"
+	magic    = "EGSF"
+	version  = 1
+	segExt   = ".seg"
+	lockName = "LOCK"
+	tmpExt   = ".tmp"
 	// fixedLen is the size of a file with an empty key and an empty blob.
 	fixedLen = 4 + 1 + 4 + 8 + 4 + 8 + 4
 
@@ -56,12 +60,17 @@ const (
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
+// ErrLocked is returned by Open when another store, in this process or
+// another, has the directory open.
+var ErrLocked = errors.New("segfs: directory is locked by another store")
+
 // Store is a ports.SegmentStore on a directory. It is safe for concurrent
-// use by one process. Two processes must not share a directory: Open removes
-// temporary files, which would break a write in flight in the other.
+// use. It holds a lock on the directory until Close, and must not be used
+// after that.
 type Store struct {
 	root    string
 	maxFile int64
+	lock    *os.File
 }
 
 // Option changes how a store is opened.
@@ -80,8 +89,10 @@ func WithMaxFileBytes(n int64) Option {
 
 var _ ports.SegmentStore = (*Store)(nil)
 
-// Open returns a store on dir, creating it if needed. It removes temporary
-// files left behind by a write that did not finish.
+// Open returns a store on dir, creating it if needed. It locks the directory
+// and fails with ErrLocked, touching nothing, if another store has it open.
+// Then it removes temporary files left behind by a write that did not finish;
+// with the lock held, none of them can belong to a write still in flight.
 func Open(dir string, opts ...Option) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("segfs: %w", err)
@@ -90,7 +101,15 @@ func Open(dir string, opts ...Option) (*Store, error) {
 	for _, o := range opts {
 		o(s)
 	}
-	err := s.walk(func(path string, d fs.DirEntry) error {
+	lock, err := lockFile(filepath.Join(dir, lockName))
+	if err != nil {
+		if errors.Is(err, ErrLocked) {
+			return nil, fmt.Errorf("%w: %s", ErrLocked, dir)
+		}
+		return nil, fmt.Errorf("segfs: lock %s: %w", dir, err)
+	}
+	s.lock = lock
+	err = s.walk(func(path string, d fs.DirEntry) error {
 		if strings.HasSuffix(d.Name(), tmpExt) {
 			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
@@ -99,9 +118,18 @@ func Open(dir string, opts ...Option) (*Store, error) {
 		return nil
 	})
 	if err != nil {
+		s.Close()
 		return nil, fmt.Errorf("segfs: clean up %s: %w", dir, err)
 	}
 	return s, nil
+}
+
+// Close releases the lock on the directory. Stored segments stay.
+func (s *Store) Close() error {
+	if err := s.lock.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		return fmt.Errorf("segfs: %w", err)
+	}
+	return nil
 }
 
 // walk calls fn for every file in the store's shard directories. It ignores
