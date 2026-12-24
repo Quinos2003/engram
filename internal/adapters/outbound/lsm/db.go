@@ -327,10 +327,12 @@ func (db *DB) Append(ctx context.Context, id domain.RecordID, text string, delet
 	db.lastSeq = e.seq
 	db.mu.Unlock()
 	// The write is durable and visible, so it is acknowledged whatever
-	// happens next. If the flush fails, the store stops taking writes and
+	// happens next. If the flush or merge fails, the store stops taking writes and
 	// the next Append reports why.
 	if db.mem.bytes >= db.opts.MemtableBytes {
-		db.flushLocked()
+		if db.flushLocked() == nil && db.opts.CompactAt > 0 && len(db.tables) >= db.opts.CompactAt {
+			db.compactLocked()
+		}
 	}
 	return domain.Seq(e.seq), nil
 }
