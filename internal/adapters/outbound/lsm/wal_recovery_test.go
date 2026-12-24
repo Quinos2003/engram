@@ -30,7 +30,7 @@ func TestWALTornTail(t *testing.T) {
 		if err := os.WriteFile(path, data[:cut], 0o644); err != nil {
 			t.Fatal(err)
 		}
-		w, got, err := openWAL(OSFS{}, path)
+		w, got, _, err := openWAL(OSFS{}, path, false)
 		if err != nil {
 			t.Fatalf("cut at %d: %v", cut, err)
 		}
@@ -45,7 +45,7 @@ func TestWALTornTail(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.close()
-		w, got, err = openWAL(OSFS{}, path)
+		w, got, _, err = openWAL(OSFS{}, path, false)
 		if err != nil {
 			t.Fatalf("cut at %d, reopen: %v", cut, err)
 		}
@@ -72,7 +72,7 @@ func TestWALEveryByteFlipIsCorrupt(t *testing.T) {
 		if err := os.WriteFile(path, bad, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		w, _, err := openWAL(OSFS{}, path)
+		w, _, _, err := openWAL(OSFS{}, path, false)
 		if !errors.Is(err, domain.ErrCorrupt) {
 			if w != nil {
 				w.close()
@@ -87,7 +87,7 @@ func TestWALRejectsShortHeader(t *testing.T) {
 	if err := os.WriteFile(path, []byte(walMagic[:5]), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := openWAL(OSFS{}, path); !errors.Is(err, domain.ErrCorrupt) {
+	if _, _, _, err := openWAL(OSFS{}, path, false); !errors.Is(err, domain.ErrCorrupt) {
 		t.Fatalf("got %v", err)
 	}
 }

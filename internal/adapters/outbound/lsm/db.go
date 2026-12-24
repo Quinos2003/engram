@@ -24,6 +24,14 @@ type Options struct {
 	CompactAt int
 	// BlockBytes is the target size of a table data block. Default 4096.
 	BlockBytes int
+	// RecoverTornTail lets Open cut a damaged tail off the WAL instead of
+	// failing. It applies only when the damage is at the end of the log,
+	// with no intact entry after it. The removed bytes are saved next to
+	// the WAL as "NNNNNN.wal.torn" and described by TailRecovery. A torn or
+	// all-zero tail is cut off without this option. Leave it off unless an
+	// operator has decided to give up whatever the damaged tail held: it
+	// can drop a write that was acknowledged.
+	RecoverTornTail bool
 	// FS is the filesystem to use. Default is the real one.
 	FS FS
 }
@@ -79,6 +87,8 @@ type DB struct {
 	wal    *wal
 	man    manifest
 	failed error
+
+	tailReport *TailReport // set once by Open
 }
 
 var _ ports.RecordLog = (*DB)(nil)
@@ -103,6 +113,10 @@ func Open(dir string, opts Options) (*DB, error) {
 	}
 	return db, nil
 }
+
+// TailRecovery returns what Open cut off the WAL under RecoverTornTail, or
+// nil if it cut nothing.
+func (db *DB) TailRecovery() *TailReport { return db.tailReport }
 
 // recover brings the in-memory state in line with the directory.
 func (db *DB) recover() error {
@@ -181,7 +195,7 @@ func (db *DB) recover() error {
 		last = meta.maxSeq
 	}
 
-	w, entries, err := openWAL(db.fs, walPath(db.dir, man.walNum))
+	w, entries, report, err := openWAL(db.fs, walPath(db.dir, man.walNum), db.opts.RecoverTornTail)
 	if errors.Is(err, iofs.ErrNotExist) {
 		return corruptf("wal %d is in the manifest but missing", man.walNum)
 	}
@@ -189,6 +203,7 @@ func (db *DB) recover() error {
 		return err
 	}
 	db.wal = w
+	db.tailReport = report
 	for _, e := range entries {
 		// The WAL continues exactly where the tables stop. A gap means a
 		// file was lost or swapped.
