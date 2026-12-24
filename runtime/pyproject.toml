@@ -1,0 +1,16 @@
+[project]
+name = "engram-runtime"
+version = "0.1.0"
+description = "Local model sidecar for engram: encodes records to KV segments and generates from composed segments."
+requires-python = ">=3.11"
+dependencies = [
+    "torch==2.16.*",
+    "transformers==5.27.*",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["model: needs the model weights in the local Hugging Face cache"]
