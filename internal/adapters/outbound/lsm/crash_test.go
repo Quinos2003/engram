@@ -24,7 +24,9 @@ import (
 // it must be whole and carry the next sequence.
 
 func crashOptions(fsys FS) Options {
-	return Options{MemtableBytes: 1500, CompactAt: 3, BlockBytes: 256, FS: fsys}
+	// Background merging is off so that the order of disk operations is the
+	// same on every run. The tests run the same merges themselves.
+	return Options{MemtableBytes: 1500, CompactAt: -1, BlockBytes: 256, FS: fsys}
 }
 
 // crashState is what the test knows about a run that may have died.
@@ -51,10 +53,15 @@ func (c *crashState) append(db *DB, id domain.RecordID, text string, deleted boo
 // finishes or the filesystem dies. It is the same sequence every time.
 func (c *crashState) workload(db *DB, fsys *faultFS, writes int) {
 	rng := rand.New(rand.NewSource(42))
+	db.tierRun = 3
 	for i := 0; i < writes && !fsys.isCrashed(); i++ {
 		id := domain.RecordID(fmt.Sprintf("id-%d", rng.Intn(9)))
 		text := strings.Repeat(string(rune('a'+i%26)), 40+rng.Intn(260))
 		if !c.append(db, id, text, rng.Intn(7) == 0) {
+			return
+		}
+		// What the background goroutine would do after a flush.
+		if _, err := db.compactTiered(); err != nil {
 			return
 		}
 		switch rng.Intn(12) {
@@ -64,6 +71,18 @@ func (c *crashState) workload(db *DB, fsys *faultFS, writes int) {
 			}
 		case 1:
 			if db.Compact() != nil {
+				return
+			}
+		case 2:
+			// A merge with a write and a flush landing in the middle of it.
+			db.hookBeforeMergeCommit = func() {
+				if c.append(db, "id-mid", strings.Repeat("h", 200), false) && db.Flush() == nil {
+					c.append(db, "id-mid", "after the flush", false)
+				}
+			}
+			err := db.Compact()
+			db.hookBeforeMergeCommit = nil
+			if err != nil || c.inFlight != nil {
 				return
 			}
 		}
@@ -159,7 +178,7 @@ func TestCrashAtEveryOperation(t *testing.T) {
 	full.workload(db, dry, writes)
 	db.Close()
 	total := dry.ops
-	if len(full.ref.recs) != writes || total < 200 {
+	if len(full.ref.recs) < writes || total < 200 {
 		t.Fatalf("dry run: %d writes, %d operations", len(full.ref.recs), total)
 	}
 
@@ -278,6 +297,15 @@ func TestCrashPoints(t *testing.T) {
 	}
 	flush := func(c *crashState, db *DB) bool { return db.Flush() == nil }
 	compact := func(c *crashState, db *DB) bool { return db.Compact() == nil }
+	// compactWithFlush merges while a write and a flush land in the middle.
+	compactWithFlush := func(c *crashState, db *DB) bool {
+		db.hookBeforeMergeCommit = func() {
+			if c.append(db, "id-mid", strings.Repeat("h", 300), false) && db.Flush() == nil {
+				c.append(db, "id-mid", "after the flush", false)
+			}
+		}
+		return db.Compact() == nil
+	}
 
 	points := []crashPoint{
 		{
@@ -361,6 +389,23 @@ func TestCrashPoints(t *testing.T) {
 			name: "merge: some inputs removed", setup: threeTables, act: compact,
 			trigger: nth(3, func(op fsOp) bool { return op.kind == opRemove && strings.HasSuffix(op.path, tableSuffix) }),
 		},
+		{
+			// The flush committed; the merge built its table but has not
+			// committed. The flushed table and the merge inputs are live.
+			name: "merge: a flush landed during it, before the merge's manifest update", setup: threeTables, act: compactWithFlush, wantError: true,
+			trigger: nth(2, func(op fsOp) bool { return op.kind == opCreate && isManifestTmp(op) }),
+		},
+		{
+			// The flush itself dies inside the merge. Neither commits.
+			name: "merge: the flush that landed during it dies", setup: threeTables, act: compactWithFlush, wantError: true,
+			trigger: nth(1, func(op fsOp) bool { return op.kind == opRename && isManifestTmp(op) }),
+		},
+		{
+			// Both committed: the merged table and the flushed one are
+			// live, the inputs are not.
+			name: "merge: a flush landed during it, both durable, before the inputs are removed", setup: threeTables, act: compactWithFlush,
+			trigger: nth(1, func(op fsOp) bool { return op.kind == opRemove && strings.HasSuffix(op.path, tableSuffix) }),
+		},
 	}
 	for _, p := range points {
 		for model := keepAll; model < numModels; model++ {
@@ -399,9 +444,28 @@ func TestCrashPoints(t *testing.T) {
 // TestCrashAtEveryStepOfFlushAndMerge sweeps the two multi-step changes one
 // operation at a time, so no step between the named points is skipped.
 func TestCrashAtEveryStepOfFlushAndMerge(t *testing.T) {
-	steps := map[string]func(db *DB) error{
-		"flush": func(db *DB) error { return db.Flush() },
-		"merge": func(db *DB) error { return db.Compact() },
+	steps := map[string]func(c *crashState, db *DB) error{
+		"flush": func(c *crashState, db *DB) error { return db.Flush() },
+		"merge": func(c *crashState, db *DB) error { return db.Compact() },
+		"size-tiered merge": func(c *crashState, db *DB) error {
+			db.tierRun = 2
+			did, err := db.compactTiered()
+			if err == nil && !did {
+				return errors.New("the policy found nothing to merge")
+			}
+			return err
+		},
+		// Writes and a flush land after the merged table is built and
+		// before the merge commits, so the two manifest updates interleave.
+		"merge with a flush in the middle": func(c *crashState, db *DB) error {
+			db.hookBeforeMergeCommit = func() {
+				if c.append(db, "id-mid", strings.Repeat("h", 300), false) &&
+					c.append(db, "id-2", "during the merge", false) && db.Flush() == nil {
+					c.append(db, "id-mid", "after the flush", true)
+				}
+			}
+			return db.Compact()
+		},
 	}
 	for name, step := range steps {
 		t.Run(name, func(t *testing.T) {
@@ -429,7 +493,7 @@ func TestCrashAtEveryStepOfFlushAndMerge(t *testing.T) {
 					fsys.mu.Lock()
 					fsys.crashAt = fsys.ops + k
 					fsys.mu.Unlock()
-					stepErr := step(db)
+					stepErr := step(c, db)
 					crashed := fsys.isCrashed()
 					if !crashed && stepErr != nil {
 						t.Fatalf("%s failed without a crash: %v", name, stepErr)

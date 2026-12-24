@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Quinos2003/engram/internal/core/domain"
 	"github.com/Quinos2003/engram/internal/core/ports"
@@ -19,8 +20,9 @@ type Options struct {
 	// MemtableBytes is the memtable size that triggers a flush to a table.
 	// Default 4 MiB.
 	MemtableBytes int
-	// CompactAt is the table count that triggers a merge of all tables
-	// into one. Default 4. A negative value turns automatic merges off.
+	// CompactAt is the fewest neighbouring tables of similar size that the
+	// background merge joins into one. Default 4. A negative value turns
+	// background merges off; Compact still works.
 	CompactAt int
 	// BlockBytes is the target size of a table data block. Default 4096.
 	BlockBytes int
@@ -70,8 +72,13 @@ type DB struct {
 	opts Options
 	lock *os.File
 
+	// compactMu allows one merge at a time and keeps table files open
+	// while Verify reads them. It is taken before writeMu, never after.
+	compactMu sync.Mutex
+
 	// writeMu serialises everything that changes the store: Append, Flush,
-	// Compact and Close. There is one writer at a time.
+	// the manifest update at the end of a merge, and Close. There is one
+	// writer at a time. A merge does not hold it while it builds its table.
 	writeMu sync.Mutex
 
 	// mu guards the fields readers use. Writers change them only while
@@ -84,9 +91,24 @@ type DB struct {
 	closed  bool
 
 	// Writer state, guarded by writeMu.
-	wal    *wal
-	man    manifest
-	failed error
+	wal      *wal
+	man      manifest
+	nextFile uint64 // next unused file number; at least man.nextFile
+	failed   error
+
+	// Background merging.
+	tierRun  int // fewest tables the size-tiered policy merges
+	wake     chan struct{}
+	quit     chan struct{}
+	stopOnce sync.Once
+	bg       sync.WaitGroup
+	closing  atomic.Bool
+	bgErr    atomic.Pointer[error]
+
+	// hookBeforeMergeCommit, if set, runs after a merge has built its table
+	// and before it takes writeMu to commit. Tests use it to interleave a
+	// flush or a crash at that point.
+	hookBeforeMergeCommit func()
 
 	tailReport *TailReport // set once by Open
 }
@@ -106,10 +128,21 @@ func Open(dir string, opts Options) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db := &DB{dir: dir, fs: opts.FS, opts: opts, lock: lock, mem: newMemtable()}
+	db := &DB{
+		dir: dir, fs: opts.FS, opts: opts, lock: lock, mem: newMemtable(),
+		tierRun: opts.CompactAt, wake: make(chan struct{}, 1), quit: make(chan struct{}),
+	}
+	if db.tierRun < 2 {
+		db.tierRun = 4
+	}
 	if err := db.recover(); err != nil {
 		db.closeFiles()
 		return nil, err
+	}
+	if opts.CompactAt > 0 {
+		db.bg.Add(1)
+		go db.background()
+		db.kick() // tables left unmerged by the last run
 	}
 	return db, nil
 }
@@ -155,6 +188,7 @@ func (db *DB) recover() error {
 		walNums = []uint64{man.walNum}
 	}
 	db.man = man
+	db.nextFile = man.nextFile
 
 	// Files the manifest does not name are leftovers of a flush or merge
 	// that did not reach its manifest update, or files a finished one had
@@ -287,6 +321,9 @@ func (db *DB) closeFiles() error {
 // Close releases the store. The memtable is not flushed: its content is in
 // the WAL and is replayed on the next open.
 func (db *DB) Close() error {
+	db.stop()
+	db.compactMu.Lock()
+	defer db.compactMu.Unlock()
 	db.writeMu.Lock()
 	defer db.writeMu.Unlock()
 	db.mu.Lock()
@@ -342,12 +379,10 @@ func (db *DB) Append(ctx context.Context, id domain.RecordID, text string, delet
 	db.lastSeq = e.seq
 	db.mu.Unlock()
 	// The write is durable and visible, so it is acknowledged whatever
-	// happens next. If the flush or merge fails, the store stops taking writes and
+	// happens next. If the flush fails, the store stops taking writes and
 	// the next Append reports why.
 	if db.mem.bytes >= db.opts.MemtableBytes {
-		if db.flushLocked() == nil && db.opts.CompactAt > 0 && len(db.tables) >= db.opts.CompactAt {
-			db.compactLocked()
-		}
+		db.flushLocked()
 	}
 	return domain.Seq(e.seq), nil
 }

@@ -133,10 +133,28 @@ func mustAppend(t *testing.T, db *DB, ref *refLog, id domain.RecordID, text stri
 // abandon drops a store the way a dead process does: nothing is flushed,
 // descriptors and the directory lock just go away.
 func (db *DB) abandon() {
+	db.stop()
+	db.compactMu.Lock()
+	defer db.compactMu.Unlock()
 	db.writeMu.Lock()
 	defer db.writeMu.Unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	db.closed = true
 	db.closeFiles()
+}
+
+// settle runs size-tiered merges until the policy has nothing left to do,
+// so a test can look at the table list without racing the background.
+func (db *DB) settle(t *testing.T) {
+	t.Helper()
+	for {
+		did, err := db.compactTiered()
+		if err != nil {
+			t.Fatalf("merge: %v", err)
+		}
+		if !did {
+			return
+		}
+	}
 }

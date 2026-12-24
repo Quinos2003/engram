@@ -37,7 +37,8 @@ func (db *DB) flushLocked() (err error) {
 			db.failed = err
 		}
 	}()
-	tableNum, walNum := db.man.nextFile, db.man.nextFile+1
+	tableNum, walNum := db.nextFile, db.nextFile+1
+	db.nextFile += 2
 
 	// The memtable is read here without mu. That is safe: only a writer
 	// changes it, and this goroutine holds writeMu.
@@ -60,7 +61,7 @@ func (db *DB) flushLocked() (err error) {
 		return err
 	}
 	man := manifest{
-		nextFile: walNum + 1,
+		nextFile: db.nextFile,
 		walNum:   walNum,
 		tables:   append(append([]tableMeta(nil), db.man.tables...), meta),
 	}
@@ -81,5 +82,8 @@ func (db *DB) flushLocked() (err error) {
 	// removes it.
 	oldWAL.close()
 	db.fs.Remove(walPath(db.dir, oldNum))
+	if db.opts.CompactAt > 0 {
+		db.kick()
+	}
 	return nil
 }
