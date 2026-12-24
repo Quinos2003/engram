@@ -1,12 +1,16 @@
 package kvcodec
 
 import (
+	"errors"
 	"math"
 	"math/rand/v2"
+	"strings"
 	"testing"
 
 	"github.com/Quinos2003/engram/internal/core/domain"
 )
+
+func codecs() []*Codec { return []*Codec{F32(), F16(), Q8()} }
 
 func sameBits(t *testing.T, got, want domain.Segment) {
 	t.Helper()
@@ -193,6 +197,46 @@ func checkQ8Bound(t *testing.T, want, got domain.Segment) {
 	}
 }
 
+func TestErrorBoundsOnRealisticData(t *testing.T) {
+	fp := testFP(4, 2, 64)
+	for _, o := range []synthOpts{realistic, {smooth: 0, outliers: 0.001}, {smooth: 0.95}} {
+		seg := synth(rand.New(rand.NewPCG(11, 12)), fp, 96, o)
+		for _, c := range codecs() {
+			blob, err := c.Encode(seg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.Decode(blob)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := compare(seg, got)
+			t.Logf("%-3s smooth=%.2f outliers=%g: max abs %.3g, rms %.3g, rms/signal %.3g", c.Name(), o.smooth, o.outliers, s.max, s.rms, s.relRMS)
+			switch c.Name() {
+			case "f32":
+				sameBits(t, got, seg)
+			case "f16":
+				for i := range seg.Layers {
+					for _, p := range [][2][]float32{{seg.Layers[i].K, got.Layers[i].K}, {seg.Layers[i].V, got.Layers[i].V}} {
+						for j, x := range p[0] {
+							a := math.Abs(float64(x))
+							bound := math.Max(a*math.Ldexp(1, -11), math.Ldexp(1, -25))
+							if e := math.Abs(float64(x) - float64(p[1][j])); e > bound {
+								t.Fatalf("f16: %g came back as %g, error %g over bound %g", x, p[1][j], e, bound)
+							}
+						}
+					}
+				}
+			case "q8":
+				checkQ8Bound(t, seg, got)
+				if s.relRMS > 0.02 {
+					t.Errorf("q8 rms error is %.3g of the signal, want under 0.02", s.relRMS)
+				}
+			}
+		}
+	}
+}
+
 func TestPickRange(t *testing.T) {
 	body := make([]float32, 0, 100)
 	for i := 0; i < 96; i++ {
@@ -219,6 +263,55 @@ func TestPickRange(t *testing.T) {
 	for _, c := range cases {
 		if lo, hi := pickRange(c.in); lo != c.lo || hi != c.hi {
 			t.Errorf("%s: got [%g, %g], want [%g, %g]", c.name, lo, hi, c.lo, c.hi)
+		}
+	}
+}
+
+func TestEncodeRejectsBadSegments(t *testing.T) {
+	good := synth(rand.New(rand.NewPCG(13, 14)), testFP(2, 2, 4), 3, synthOpts{})
+	short := good
+	short.Layers = good.Layers[:1]
+	long := good
+	long.Fingerprint.Model = strings.Repeat("m", 70000)
+	empty := domain.Segment{Fingerprint: testFP(2, 0, 4), Tokens: 3, Layers: make([]domain.LayerKV, 2)}
+	for _, c := range codecs() {
+		for name, seg := range map[string]domain.Segment{"missing layer": short, "long string": long, "zero heads": empty} {
+			if _, err := c.Encode(seg); err == nil {
+				t.Errorf("%s: %s accepted", c.Name(), name)
+			}
+		}
+		small := newCodec(c.name, c.p, []Option{WithMaxElements(10)})
+		if _, err := small.Encode(good); err == nil {
+			t.Errorf("%s: segment over the limit accepted", c.Name())
+		}
+		blob, err := c.Encode(good)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := small.Decode(blob); !errors.Is(err, domain.ErrCorrupt) {
+			t.Errorf("%s: decode over the limit returned %v", c.Name(), err)
+		}
+	}
+}
+
+func TestDecodeRefusesAnotherCodec(t *testing.T) {
+	seg := synth(rand.New(rand.NewPCG(15, 16)), testFP(1, 1, 4), 2, synthOpts{})
+	for _, enc := range codecs() {
+		blob, err := enc.Encode(seg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dec := range codecs() {
+			_, err := dec.Decode(blob)
+			if enc == dec || enc.Name() == dec.Name() {
+				if err != nil {
+					t.Errorf("%s: %v", enc.Name(), err)
+				}
+				continue
+			}
+			if !errors.Is(err, ErrWrongCodec) || !errors.Is(err, domain.ErrCorrupt) {
+				t.Errorf("%s blob in %s codec: %v", enc.Name(), dec.Name(), err)
+			}
 		}
 	}
 }
