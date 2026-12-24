@@ -18,7 +18,7 @@ type f32Packer struct{}
 func (f32Packer) bytesPerValue() int { return 4 }
 func (f32Packer) size(h header) int  { return 4 * h.perTen * h.tensors }
 
-func (f32Packer) pack(dst []byte, h header, layers []domain.LayerKV) []byte {
+func (f32Packer) pack(dst []byte, h header, layers []domain.LayerKV) ([]byte, error) {
 	for i := 0; i < h.tensors; i++ {
 		src := tensor(layers, i)
 		n := len(dst)
@@ -28,7 +28,7 @@ func (f32Packer) pack(dst []byte, h header, layers []domain.LayerKV) []byte {
 			binary.LittleEndian.PutUint32(out[4*j:], math.Float32bits(v))
 		}
 	}
-	return dst
+	return dst, nil
 }
 
 func (f32Packer) unpack(body []byte, h header, layers []domain.LayerKV) error {

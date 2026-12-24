@@ -140,29 +140,6 @@ func TestToHalfNaN(t *testing.T) {
 	}
 }
 
-func TestToHalfSat(t *testing.T) {
-	cases := []struct {
-		in   float32
-		want uint16
-	}{
-		{65519.996, 0x7bff},
-		{65520, 0x7bff},
-		{math.MaxFloat32, 0x7bff},
-		{-1e30, 0xfbff},
-		{float32(math.Inf(1)), 0x7c00},
-		{float32(math.Inf(-1)), 0xfc00},
-		{1, 0x3c00},
-	}
-	for _, c := range cases {
-		if got := toHalfSat(c.in); got != c.want {
-			t.Errorf("toHalfSat(%g) = %#04x, want %#04x", c.in, got, c.want)
-		}
-	}
-	if h := toHalfSat(float32(math.NaN())); h&0x7c00 != 0x7c00 || h&0x3ff == 0 {
-		t.Errorf("NaN became %#04x", h)
-	}
-}
-
 func TestHalfDownAndUp(t *testing.T) {
 	rng := rand.New(rand.NewPCG(3, 4))
 	for i := 0; i < 1_000_000; i++ {

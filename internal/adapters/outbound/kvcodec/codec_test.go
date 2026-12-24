@@ -2,6 +2,7 @@ package kvcodec
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"strings"
@@ -99,25 +100,52 @@ func TestF16IsBitExactOnHalfInput(t *testing.T) {
 	sameBits(t, got, seg)
 }
 
-func TestF16SaturatesAndKeepsNonFinite(t *testing.T) {
+func TestF16KeepsNonFiniteAndRoundsSmallValues(t *testing.T) {
 	seg := synth(rand.New(rand.NewPCG(7, 8)), testFP(1, 1, 4), 2, synthOpts{})
 	k := seg.Layers[0].K
-	k[0], k[1], k[2], k[3] = 1e30, -70000, float32(math.Inf(1)), float32(math.NaN())
-	k[4], k[5] = float32(math.Inf(-1)), 1e-30
-	blob, err := F16().Encode(seg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := F16().Decode(blob)
+	k[0], k[1], k[2], k[3] = float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.NaN()), 1e-30
+	k[4], k[5], k[6], k[7] = 65504, -65519.996, 4e-8, -1e-10
+	got, err := F16().Decode(mustEncode(t, F16(), seg))
 	if err != nil {
 		t.Fatal(err)
 	}
 	g := got.Layers[0].K
-	if g[0] != 65504 || g[1] != -65504 {
-		t.Errorf("out-of-range values became %g and %g, want 65504 and -65504", g[0], g[1])
+	if !math.IsInf(float64(g[0]), 1) || !math.IsInf(float64(g[1]), -1) || g[2] == g[2] {
+		t.Errorf("non-finite values came back as %v", g[:3])
 	}
-	if !math.IsInf(float64(g[2]), 1) || !math.IsInf(float64(g[4]), -1) || g[3] == g[3] || g[5] != 0 {
-		t.Errorf("got %v", g[:6])
+	// Small values round to a subnormal or to zero without an error, and
+	// the largest values that still round to a finite half are accepted.
+	if g[3] != 0 || g[4] != 65504 || g[5] != -65504 || g[6] != fromHalf(1) || g[7] != 0 || !math.Signbit(float64(g[7])) {
+		t.Errorf("got %v", g[3:8])
+	}
+}
+
+func TestF16RefusesValuesBeyondHalf(t *testing.T) {
+	for _, vals := range [][]float32{{65520}, {-65520}, {1e30, -70000, 3e38}} {
+		seg := synth(rand.New(rand.NewPCG(7, 8)), testFP(2, 1, 4), 2, synthOpts{})
+		for i, v := range vals {
+			seg.Layers[1].V[i] = v
+		}
+		// Infinity next to them is not what gets reported.
+		seg.Layers[0].K[0] = float32(math.Inf(1))
+		_, err := F16().Encode(seg)
+		if !errors.Is(err, ErrHalfRange) {
+			t.Fatalf("%v: got %v", vals, err)
+		}
+		largest := float32(0)
+		for _, v := range vals {
+			largest = max(largest, float32(math.Abs(float64(v))))
+		}
+		want := fmt.Sprintf("%d values", len(vals))
+		if msg := err.Error(); !strings.Contains(msg, want) || !strings.Contains(msg, fmt.Sprint(largest)) {
+			t.Errorf("%v: error does not name the count and the largest value: %v", vals, err)
+		}
+		// The other codecs take the same segment.
+		for _, c := range []*Codec{F32(), Q8()} {
+			if _, err := c.Encode(seg); err != nil {
+				t.Errorf("%s: %v", c.Name(), err)
+			}
+		}
 	}
 }
 

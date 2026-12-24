@@ -6,12 +6,8 @@ import (
 	"sync"
 )
 
-const (
-	// halfMax is the bit pattern of the largest finite half.
-	halfMax = 0x7bff
-	// halfLimit is its value.
-	halfLimit = 65504
-)
+// halfLimit is the largest finite half.
+const halfLimit = 65504
 
 // toHalf converts a float32 to IEEE 754 binary16 bits, rounding to nearest
 // with ties to even. Values too large for a half become infinity, values too
@@ -67,16 +63,6 @@ func toHalf(f float32) uint16 {
 		h++ // a carry out of the mantissa moves to the next exponent, or to infinity
 	}
 	return sign | h
-}
-
-// toHalfSat is toHalf, except that a finite value too large for a half
-// becomes the largest finite half instead of infinity.
-func toHalfSat(f float32) uint16 {
-	h := toHalf(f)
-	if h&0x7fff == 0x7c00 && !math.IsInf(float64(f), 0) {
-		return h&0x8000 | halfMax
-	}
-	return h
 }
 
 // halfDown returns the largest half that is not above f. f must be finite and

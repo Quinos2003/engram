@@ -10,8 +10,9 @@ import (
 type packer interface {
 	// size is the body size if it is known up front, or an estimate.
 	size(h header) int
-	// pack appends the body for the segment's layers.
-	pack(dst []byte, h header, layers []domain.LayerKV) []byte
+	// pack appends the body for the segment's layers. It fails if the
+	// codec cannot hold the values.
+	pack(dst []byte, h header, layers []domain.LayerKV) ([]byte, error)
 	// unpack fills layers from a body. It must check the body against the
 	// header before trusting any length in it.
 	unpack(body []byte, h header, layers []domain.LayerKV) error
@@ -55,7 +56,8 @@ func newCodec(name string, p packer, opts []Option) *Codec {
 func (c *Codec) Name() string { return c.name }
 
 // Encode returns the blob for a segment. It fails if the segment is not
-// valid or is larger than the codec's limit.
+// valid, is larger than the codec's limit, or holds values the codec cannot
+// store (see F16).
 func (c *Codec) Encode(seg domain.Segment) ([]byte, error) {
 	h, err := describe(seg, c.max)
 	if err != nil {
@@ -64,7 +66,10 @@ func (c *Codec) Encode(seg domain.Segment) ([]byte, error) {
 	hl := headerLen(c.name, h.fp)
 	out := make([]byte, 0, hl+c.p.size(h)+trailerLen)
 	out = appendHeader(out, c.name, h)
-	out = c.p.pack(out, h, seg.Layers)
+	out, err = c.p.pack(out, h, seg.Layers)
+	if err != nil {
+		return nil, err
+	}
 	return finish(out, hl), nil
 }
 

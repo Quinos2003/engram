@@ -211,7 +211,11 @@ func TestDecodeRefusesInvalidFingerprint(t *testing.T) {
 			}
 			blob := appendHeader(nil, c.Name(), h)
 			start := len(blob)
-			blob = finish(c.p.pack(blob, h, seg.Layers), start)
+			blob, err = c.p.pack(blob, h, seg.Layers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blob = finish(blob, start)
 			if _, err := c.Decode(blob); !errors.Is(err, domain.ErrCorrupt) {
 				t.Errorf("%s: blob with empty %s: %v", c.Name(), field, err)
 			}

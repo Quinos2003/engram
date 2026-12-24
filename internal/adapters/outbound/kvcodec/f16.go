@@ -2,19 +2,31 @@ package kvcodec
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"math"
 	"slices"
 
 	"github.com/Quinos2003/engram/internal/core/domain"
 )
 
-// F16 stores every value as an IEEE half, rounded to nearest even. A model
-// that runs in half precision gets its own values back exactly. For other
-// input the relative error is at most 2^-11 down to 2^-14, and the absolute
-// error at most 2^-25 below that.
+// ErrHalfRange is returned by the f16 codec's Encode when a segment holds
+// finite values too large for a half. The caller must use another codec.
+var ErrHalfRange = errors.New("kvcodec: value does not fit half precision")
+
+// F16 stores every value as an IEEE half, rounded to nearest even.
 //
-// A finite value beyond the half range (above 65504) is stored as the largest
-// finite half and does not become infinity. Infinities and NaNs are kept.
+// It is exact only for input that is already half-valued, which is what a
+// model running in float16 produces. For other input, such as a bfloat16 or
+// float32 model, the relative error is at most 2^-11 for magnitudes from
+// 2^-14 up, and the absolute error at most 2^-25 below that. A value under
+// about 6e-8 becomes a subnormal half or zero; that is ordinary rounding and
+// is not reported.
+//
+// A finite value that would round to infinity (magnitude 65520 or more) has
+// no half near it. Encode then fails with ErrHalfRange and stores nothing, so
+// a large value is never changed silently. Infinities and NaNs are kept as
+// they are.
 func F16(opts ...Option) *Codec { return newCodec("f16", f16Packer{}, opts) }
 
 type f16Packer struct{}
@@ -22,17 +34,29 @@ type f16Packer struct{}
 func (f16Packer) bytesPerValue() int { return 2 }
 func (f16Packer) size(h header) int  { return 2 * h.perTen * h.tensors }
 
-func (f16Packer) pack(dst []byte, h header, layers []domain.LayerKV) []byte {
+func (f16Packer) pack(dst []byte, h header, layers []domain.LayerKV) ([]byte, error) {
+	over, largest := 0, float32(0)
 	for i := 0; i < h.tensors; i++ {
 		src := tensor(layers, i)
 		n := len(dst)
 		dst = slices.Grow(dst, 2*len(src))[:n+2*len(src)]
 		out := dst[n:]
 		for j, v := range src {
-			binary.LittleEndian.PutUint16(out[2*j:], toHalfSat(v))
+			hb := toHalf(v)
+			if hb&0x7fff == 0x7c00 && v-v == 0 { // became infinity but was finite
+				over++
+				if a := float32(math.Abs(float64(v))); a > largest {
+					largest = a
+				}
+			}
+			binary.LittleEndian.PutUint16(out[2*j:], hb)
 		}
 	}
-	return dst
+	if over > 0 {
+		return nil, fmt.Errorf("%w: %d values are beyond the largest half (%d), the largest has magnitude %g",
+			ErrHalfRange, over, halfLimit, largest)
+	}
+	return dst, nil
 }
 
 func (f16Packer) unpack(body []byte, h header, layers []domain.LayerKV) error {

@@ -104,7 +104,7 @@ func pickRange(s []float32) (lo, hi float32) {
 	return lo, hi
 }
 
-func (q8Packer) pack(dst []byte, h header, layers []domain.LayerKV) []byte {
+func (q8Packer) pack(dst []byte, h header, layers []domain.LayerKV) ([]byte, error) {
 	T := h.tokens
 	D := h.fp.HeadDim
 	H := h.fp.KVHeads
@@ -179,7 +179,7 @@ func (q8Packer) pack(dst []byte, h header, layers []domain.LayerKV) []byte {
 		dst = binary.AppendUvarint(dst, uint64(nesc))
 		dst = append(dst, esc...)
 	}
-	return dst
+	return dst, nil
 }
 
 func (q8Packer) unpack(body []byte, h header, layers []domain.LayerKV) error {
