@@ -96,28 +96,28 @@ def test_float16_overflow_is_not_written():
     assert e.value.code == "not_finite"
 
 
-def test_generate_envelope_round_trip():
-    frames = [wire.encode_segment(seg())]
-    buf = wire.encode_generate({"query": "q", "segments": 1}, frames)
-    head, off = wire.decode_generate_header(buf, 1024)
-    assert head == {"query": "q", "segments": 1}
-    assert buf[off:] == frames[0]
+def test_load_envelope_round_trip():
+    frame = wire.encode_segment(seg())
+    buf = wire.encode_load({"key": {"seq": 4}}, frame)
+    head, off = wire.decode_load_header(buf, 1024)
+    assert head == {"key": {"seq": 4}}
+    assert buf[off:] == frame
 
 
 @pytest.mark.parametrize(
     "buf, code",
     [
-        (b"EGG", "bad_frame"),
+        (b"EGL", "bad_frame"),
         (b"NOPE" + struct.pack("<I", 2) + b"{}", "bad_frame"),
-        (b"EGG1" + struct.pack("<I", 5) + b"{}", "bad_frame"),
-        (b"EGG1" + struct.pack("<I", 2) + b"{x", "bad_frame"),
-        (b"EGG1" + struct.pack("<I", 2) + b"[]", "bad_frame"),
-        (b"EGG1" + struct.pack("<I", 2000) + b"{}", "too_large"),
+        (b"EGL1" + struct.pack("<I", 5) + b"{}", "bad_frame"),
+        (b"EGL1" + struct.pack("<I", 2) + b"{x", "bad_frame"),
+        (b"EGL1" + struct.pack("<I", 2) + b"[]", "bad_frame"),
+        (b"EGL1" + struct.pack("<I", 2000) + b"{}", "too_large"),
     ],
 )
 def test_bad_envelopes_are_rejected(buf, code):
     with pytest.raises(wire.WireError) as e:
-        wire.decode_generate_header(buf, 1024)
+        wire.decode_load_header(buf, 1024)
     assert e.value.code == code
 
 

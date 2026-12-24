@@ -1,4 +1,4 @@
-"""Binary framing for KV segments and generate requests.
+"""Binary framing for KV segments and load requests.
 
 All integers are little-endian. See runtime/README.md for the layout.
 """
@@ -16,7 +16,7 @@ if sys.byteorder != "little":  # tensors are written as raw little-endian bytes
     raise ImportError("engram_runtime needs a little-endian machine")
 
 SEGMENT_MAGIC = b"EGS1"
-GENERATE_MAGIC = b"EGG1"
+LOAD_MAGIC = b"EGL1"
 
 DTYPE_F32 = 1
 DTYPE_F16 = 2
@@ -135,30 +135,30 @@ def decode_segment(buf, offset: int, shape: Shape, max_tokens: int,
 _ENVELOPE = struct.Struct("<4sI")
 
 
-def encode_generate(header: dict, frames: list[bytes] = ()) -> bytes:
-    """Build a generate request: magic, header length, JSON header, frames."""
+def encode_load(header: dict, frame: bytes) -> bytes:
+    """Build a load request: magic, header length, JSON header, one frame."""
     js = json.dumps(header).encode()
-    return b"".join([_ENVELOPE.pack(GENERATE_MAGIC, len(js)), js, *frames])
+    return b"".join([_ENVELOPE.pack(LOAD_MAGIC, len(js)), js, frame])
 
 
-def decode_generate_header(buf, max_header: int) -> tuple[dict, int]:
+def decode_load_header(buf, max_header: int) -> tuple[dict, int]:
     """Read the envelope and JSON header. Returns the header and the offset
-    of the first segment frame."""
+    of the segment frame."""
     view = memoryview(buf)
     if len(view) < _ENVELOPE.size:
-        raise WireError("bad_frame", "generate envelope is cut short")
+        raise WireError("bad_frame", "load envelope is cut short")
     magic, n = _ENVELOPE.unpack_from(view, 0)
-    if magic != GENERATE_MAGIC:
-        raise WireError("bad_frame", "generate magic is wrong")
+    if magic != LOAD_MAGIC:
+        raise WireError("bad_frame", "load magic is wrong")
     if n > max_header:
-        raise WireError("too_large", f"generate header is {n} bytes, limit is {max_header}")
+        raise WireError("too_large", f"load header is {n} bytes, limit is {max_header}")
     end = _ENVELOPE.size + n
     if len(view) < end:
-        raise WireError("bad_frame", "generate header is cut short")
+        raise WireError("bad_frame", "load header is cut short")
     try:
         header = json.loads(bytes(view[_ENVELOPE.size:end]))
     except ValueError as e:
-        raise WireError("bad_frame", f"generate header is not JSON: {e}") from None
+        raise WireError("bad_frame", f"load header is not JSON: {e}") from None
     if not isinstance(header, dict):
-        raise WireError("bad_frame", "generate header is not a JSON object")
+        raise WireError("bad_frame", "load header is not a JSON object")
     return header, end
