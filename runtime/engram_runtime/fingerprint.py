@@ -24,6 +24,8 @@ class Fingerprint:
     revision: str
     tokenizer: str
     prefix: str
+    dtype: str  # what the model ran in when it produced the KV
+    positions: str  # position scheme and its parameters, e.g. "rope:1000000"
     layers: int
     kv_heads: int
     head_dim: int
@@ -38,11 +40,13 @@ class Fingerprint:
             h.update(struct.pack(">Q", len(b)))
             h.update(b)
 
-        s("engram/fingerprint/v1")
+        s("engram/fingerprint/v2")
         s(self.model)
         s(self.revision)
         s(self.tokenizer)
         s(self.prefix)
+        s(self.dtype)
+        s(self.positions)
         for n in (self.layers, self.kv_heads, self.head_dim):
             h.update(struct.pack(">Q", n))
         return h.digest()
@@ -89,3 +93,18 @@ def layout_hash(prefix_ids, record_end: str) -> str:
     h.update(struct.pack("<I", len(end)))
     h.update(end)
     return h.hexdigest()
+
+
+def rope_positions(inv_freq, head_dim: int) -> str:
+    """Name the position scheme from the frequencies the model really uses:
+    inv_freq[i] = base ** (-2i / head_dim), so the base is read back from
+    the last one. Rotation at read time is only right for these."""
+    n = len(inv_freq)
+    if n != head_dim // 2 or n < 2 or abs(float(inv_freq[0]) - 1.0) > 1e-6:
+        raise ValueError("model does not use standard rotary positions")
+    base = float(inv_freq[-1]) ** (-head_dim / (2 * (n - 1)))
+    for i in range(n):
+        want = base ** (-2 * i / head_dim)
+        if abs(float(inv_freq[i]) - want) > 1e-3 * want:
+            raise ValueError("model rotary frequencies are not a geometric series")
+    return f"rope:{round(base)}"
