@@ -10,28 +10,27 @@ import (
 
 // Q8 stores every value as one byte. Each channel, meaning one (layer, key or
 // value, head, dim) position followed along the token axis, gets its own
-// range: a low bound and a step, both stored as halves. A value x is stored as
+// range: a low bound and a step, both float32. A value x is stored as
 // round((x-low)/step) and read back as low+q*step, so the error is at most
-// half a step. The low bound is rounded down and the step up so the range
-// always covers the channel; the step is therefore the channel's range over
-// 255, plus at most the half-precision rounding of the two.
+// half a step plus the rounding of the result to float32. The low bound is
+// the channel's smallest value, exactly, and the step is its range over 255,
+// so a channel far from zero is held as precisely as one around zero.
 //
 // One large value would stretch a channel's range and cost every other value
 // in it precision. Such values are left out of the range and stored exactly,
-// as float32, in an escape list. See pickRange for how they are chosen.
-// Values the ranges cannot describe always go there: NaN, infinities and
-// anything beyond the half range (above 65504). So those survive unchanged.
+// as float32, in an escape list. See pickRange for how they are chosen. NaN
+// and infinities always go there, so they survive unchanged.
 //
 // Body, per tensor:
 //
-//	ranges    heads*dim pairs of (low half, step half), [head][dim]
+//	ranges    heads*dim pairs of (low float32, step float32), [head][dim]
 //	bytes     heads*tokens*dim quantized values, [head][token][dim]
 //	escapes   uvarint count, then per escape a uvarint index delta and a
 //	          float32 value. The index is (head*dim+d)*tokens+token and
 //	          strictly increases; the first delta is the index itself and
 //	          later ones are the gap minus one.
 //
-// The ranges cost 4 bytes per channel whatever the token count, so short
+// The ranges cost 8 bytes per channel whatever the token count, so short
 // segments pay more per token than long ones.
 func Q8(opts ...Option) *Codec { return newCodec("q8", q8Packer{}, opts) }
 
@@ -46,11 +45,11 @@ const (
 	// fifth to the blob.
 	escapeShare = 32
 	// gainCap is the most precision, in bits per value, that narrowing a
-	// range is counted as buying. Past 16 bits in total there is nothing
-	// left to gain over a half.
+	// range is counted as buying. It keeps a range that shrinks to nothing
+	// from looking infinitely good.
 	gainCap = 8
 	// rangeLen is the size of one channel's low bound and step.
-	rangeLen = 4
+	rangeLen = 8
 	// escapeMax bounds escapes of finite values per channel, which keeps
 	// pickRange cheap on long segments.
 	escapeMax = 32
@@ -104,6 +103,20 @@ func pickRange(s []float32) (lo, hi float32) {
 	return lo, hi
 }
 
+// stepFor returns the step for a channel with bounds lo and hi: the range
+// over 255 as a float32, rounded up so that 255 steps reach hi, unless that
+// would carry the top of the range past the largest float32.
+func stepFor(lo, hi float32) float32 {
+	exact := (float64(hi) - float64(lo)) / 255
+	step := float32(exact)
+	if float64(step) < exact {
+		if up := math.Nextafter32(step, float32(math.Inf(1))); float64(lo)+255*float64(up) <= math.MaxFloat32 {
+			step = up
+		}
+	}
+	return step
+}
+
 func (q8Packer) pack(dst []byte, h header, layers []domain.LayerKV) ([]byte, error) {
 	T := h.tokens
 	D := h.fp.HeadDim
@@ -126,21 +139,19 @@ func (q8Packer) pack(dst []byte, h header, layers []domain.LayerKV) ([]byte, err
 			for d := 0; d < D; d++ {
 				col = col[:0]
 				for t := 0; t < T; t++ {
-					if v := head[t*D+d]; v >= -halfLimit && v <= halfLimit { // also false for NaN
+					if v := head[t*D+d]; v-v == 0 { // finite
 						col = append(col, v)
 					}
 				}
 				slices.Sort(col)
 				l, u := pickRange(col)
-				lo16 := halfDown(l)
-				lo[d] = float64(fromHalf(lo16))
-				step16 := halfUp64((float64(u) - lo[d]) / 255)
+				step := stepFor(l, u)
 				p := dst[ranges+rangeLen*(hd*D+d):]
-				binary.LittleEndian.PutUint16(p, lo16)
-				binary.LittleEndian.PutUint16(p[2:], step16)
-				inv[d] = 0
-				if step16 != 0 {
-					inv[d] = 1 / float64(fromHalf(step16))
+				binary.LittleEndian.PutUint32(p, math.Float32bits(l))
+				binary.LittleEndian.PutUint32(p[4:], math.Float32bits(step))
+				lo[d], inv[d] = float64(l), 0
+				if step > 0 {
+					inv[d] = 1 / float64(step)
 				}
 				if len(col) == T && l == col[0] && u == col[len(col)-1] {
 					continue // nothing to escape
@@ -201,8 +212,8 @@ func (q8Packer) unpack(body []byte, h header, layers []domain.LayerKV) error {
 		for hd := 0; hd < H; hd++ {
 			for d := 0; d < D; d++ {
 				p := ranges[rangeLen*(hd*D+d):]
-				lo[d] = float64(fromHalf(binary.LittleEndian.Uint16(p)))
-				step[d] = float64(fromHalf(binary.LittleEndian.Uint16(p[2:])))
+				lo[d] = float64(math.Float32frombits(binary.LittleEndian.Uint32(p)))
+				step[d] = float64(math.Float32frombits(binary.LittleEndian.Uint32(p[4:])))
 			}
 			for t := 0; t < T; t++ {
 				qrow := data[(hd*T+t)*D : (hd*T+t+1)*D]

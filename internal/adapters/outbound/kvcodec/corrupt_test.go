@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
+	"math"
 	"math/rand/v2"
 	"testing"
 
@@ -225,7 +226,7 @@ func TestDecodeRefusesInvalidFingerprint(t *testing.T) {
 
 func TestDamagedQ8Body(t *testing.T) {
 	seg := smallSegment()
-	seg.Layers[0].K[0] = 1e9 // one escape in the first tensor
+	seg.Layers[0].K[0] = float32(math.NaN()) // one escape in the first tensor
 	c := Q8()
 	good := mustEncode(t, c, seg)
 	f := locate("q8", seg.Fingerprint)

@@ -65,33 +65,6 @@ func toHalf(f float32) uint16 {
 	return sign | h
 }
 
-// halfDown returns the largest half that is not above f. f must be finite and
-// within the half range.
-func halfDown(f float32) uint16 {
-	h := toHalf(f)
-	if fromHalf(h) > f {
-		// One step toward minus infinity: a larger magnitude if negative,
-		// a smaller one if positive. A positive h is never zero here.
-		if h&0x8000 != 0 {
-			h++
-		} else {
-			h--
-		}
-	}
-	return h
-}
-
-// halfUp64 returns the smallest half that is not below x. x must be zero or
-// positive and within the half range.
-func halfUp64(x float64) uint16 {
-	f := float32(x)
-	h := toHalf(f)
-	if float64(fromHalf(h)) < x {
-		h++
-	}
-	return h
-}
-
 // halfBits converts binary16 bits to a float32. Every half is exactly
 // representable as a float32.
 func halfBits(h uint16) uint32 {

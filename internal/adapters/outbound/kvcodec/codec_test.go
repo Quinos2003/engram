@@ -192,7 +192,7 @@ func TestQ8KeepsNonFiniteAndOutliers(t *testing.T) {
 
 // checkQ8Bound checks every finite value against the bound Q8 promises: half
 // a step of its channel, where the step is at most the channel's finite range
-// over 255, widened by rounding the low bound and the step to halves.
+// over 255, plus the rounding of the result to float32.
 func checkQ8Bound(t *testing.T, want, got domain.Segment) {
 	t.Helper()
 	H, D, T := want.Fingerprint.KVHeads, want.Fingerprint.HeadDim, want.Tokens
@@ -211,10 +211,7 @@ func checkQ8Bound(t *testing.T, want, got domain.Segment) {
 						if math.IsNaN(x) || math.IsInf(x, 0) {
 							continue
 						}
-						// The low bound moves down by at most one half ulp, the
-						// step up by at most one, and the result is rounded
-						// to float32.
-						bound := (hi-lo+math.Abs(lo)*0x1p-10+0x1p-24)/510*(1+0x1p-10) + 0x1p-24 + math.Abs(x)*1e-6
+						bound := (hi-lo)/510*(1+1e-6) + halfULP(x)
 						if e := math.Abs(x - y); e > bound {
 							t.Fatalf("layer %d head %d dim %d token %d: error %g over bound %g (range %g)", i, h, d, tok, e, bound, hi-lo)
 						}
@@ -223,6 +220,12 @@ func checkQ8Bound(t *testing.T, want, got domain.Segment) {
 			}
 		}
 	}
+}
+
+// halfULP is the most that rounding a value near x to float32 can move it.
+func halfULP(x float64) float64 {
+	f := float32(math.Abs(x))
+	return float64(math.Nextafter32(f, float32(math.Inf(1)))-f) / 2
 }
 
 func TestErrorBoundsOnRealisticData(t *testing.T) {

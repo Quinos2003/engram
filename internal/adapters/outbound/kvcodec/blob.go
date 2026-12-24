@@ -4,7 +4,7 @@
 // Blob layout, all integers little endian:
 //
 //	magic            4 bytes  "EGKV"
-//	format version   1 byte   1
+//	format version   1 byte   2
 //	codec name       1 byte length, then the name
 //	model            2 byte length, then the string
 //	revision         2 byte length, then the string
@@ -37,7 +37,7 @@ import (
 
 const (
 	magic         = "EGKV"
-	formatVersion = 1
+	formatVersion = 2
 	maxNameLen    = 32
 	maxStringLen  = math.MaxUint16
 	trailerLen    = 4
