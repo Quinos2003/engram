@@ -105,7 +105,8 @@ class Handler(BaseHTTPRequestHandler):
         except RequestError as e:
             self._error(e.status, e.code, str(e))
         except wire.WireError as e:
-            self._error(413 if e.code == "too_large" else 400, e.code, str(e))
+            status = {"too_large": 413, "fingerprint_mismatch": 409}.get(e.code, 400)
+            self._error(status, e.code, str(e))
         except Cancelled:
             self.close_connection = True
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
@@ -168,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
             segs = []
             for _ in range(count):
                 seg, off = wire.decode_segment(
-                    body, off, engine.shape, engine.limits.max_record_tokens)
+                    body, off, engine.shape, engine.limits.max_record_tokens, engine.key)
                 segs.append(seg)
             if off != len(body):
                 raise RequestError("bad_frame", "bytes follow the last segment")

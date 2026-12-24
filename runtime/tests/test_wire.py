@@ -119,3 +119,13 @@ def test_bad_envelopes_are_rejected(buf, code):
     with pytest.raises(wire.WireError) as e:
         wire.decode_generate_header(buf, 1024)
     assert e.value.code == code
+
+
+def test_another_models_key_is_refused_before_its_shape():
+    buf = header(layers=9) + PAYLOAD
+    with pytest.raises(wire.WireError) as e:
+        wire.decode_segment(buf, 0, SHAPE, 16, key=bytes(32))
+    assert e.value.code == "fingerprint_mismatch"
+    with pytest.raises(wire.WireError) as e:
+        wire.decode_segment(buf, 0, SHAPE, 16, key=KEY)
+    assert e.value.code == "bad_shape"

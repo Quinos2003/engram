@@ -78,20 +78,25 @@ def encode_segment(seg: Segment, dtype: int = DTYPE_F32) -> bytes:
     return bytes(out)
 
 
-def decode_segment(buf, offset: int, shape: Shape, max_tokens: int) -> tuple[Segment, int]:
+def decode_segment(buf, offset: int, shape: Shape, max_tokens: int,
+                   key: bytes | None = None) -> tuple[Segment, int]:
     """Read one segment frame from buf at offset. Returns it and the new offset.
 
-    The header is checked against the model shape before any payload is
-    touched, so a frame cannot make the reader allocate more than it holds.
+    The header is checked before any payload is touched, so a frame cannot
+    make the reader allocate more than it holds. With `key`, a frame carrying
+    another fingerprint key is refused first: a segment from another model
+    is a fingerprint mismatch whatever its shape.
     """
     view = memoryview(buf)
     if len(view) - offset < HEADER_SIZE:
         raise WireError("bad_frame", "segment header is cut short")
-    magic, dtype, layers, heads, dim, tokens, base_pos, key = _HEADER.unpack_from(view, offset)
+    magic, dtype, layers, heads, dim, tokens, base_pos, k = _HEADER.unpack_from(view, offset)
     if magic != SEGMENT_MAGIC:
         raise WireError("bad_frame", "segment magic is wrong")
     if dtype not in _DTYPES:
         raise WireError("bad_dtype", f"unknown dtype code {dtype}")
+    if key is not None and bytes(k) != key:
+        raise WireError("fingerprint_mismatch", "segment was built by a different model")
     if (layers, heads, dim) != (shape.layers, shape.kv_heads, shape.head_dim):
         raise WireError(
             "bad_shape",
@@ -124,7 +129,7 @@ def decode_segment(buf, offset: int, shape: Shape, max_tokens: int) -> tuple[Seg
             pair.append(t.to(torch.float32).reshape(heads, tokens, dim))
         keys.append(pair[0])
         values.append(pair[1])
-    return Segment(bytes(key), tokens, base_pos, keys, values), end
+    return Segment(bytes(k), tokens, base_pos, keys, values), end
 
 
 _ENVELOPE = struct.Struct("<4sI")

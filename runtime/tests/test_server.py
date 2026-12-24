@@ -143,6 +143,7 @@ def reframe(frame, **over):
         ({"magic": b"XXXX"}, 400, "bad_frame"),
         ({"dtype": 7}, 400, "bad_dtype"),
         ({"key": bytes(32)}, 409, "fingerprint_mismatch"),
+        ({"key": bytes(32), "layers": 24, "dim": 64}, 409, "fingerprint_mismatch"),
     ],
 )
 def test_bad_segments_are_rejected(server, frames, over, status, want):
