@@ -278,6 +278,39 @@ func TestConcurrentPutsOfOneKey(t *testing.T) {
 	}
 }
 
+func TestConcurrentMixedUse(t *testing.T) {
+	s := open(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for r := 0; r < 5; r++ {
+				k := key(fmt.Sprint("doc-", (i+r)%4), 1)
+				want := []byte(fmt.Sprint("blob for ", k.ID))
+				if err := s.Put(ctx, k, want); err != nil {
+					t.Error(err)
+				}
+				got, err := s.Get(ctx, k)
+				if err == nil && !bytes.Equal(got, want) {
+					t.Errorf("got %q for %q", got, k.ID)
+				} else if err != nil && !errors.Is(err, domain.ErrNotFound) {
+					t.Error(err)
+				}
+				if r%2 == 1 {
+					if err := s.Delete(ctx, k); err != nil {
+						t.Error(err)
+					}
+				}
+				if _, err := s.TotalBytes(); err != nil {
+					t.Error(err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 func TestWrongKeyFileIsDetected(t *testing.T) {
 	s := open(t)
 	a, b := key("a", 1), key("b", 1)
@@ -396,6 +429,38 @@ func TestOpenRemovesOrphanTempFiles(t *testing.T) {
 	}
 	if got := mustGet(t, again, k); string(got) != "kept" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestTotalBytes(t *testing.T) {
+	s := open(t)
+	if n, err := s.TotalBytes(); err != nil || n != 0 {
+		t.Fatalf("empty store: %d, %v", n, err)
+	}
+	var want int64
+	for i, size := range []int{0, 10, 1000} {
+		k := key(fmt.Sprint("doc-", i), 1)
+		mustPut(t, s, k, make([]byte, size))
+		want += int64(fixedLen + len(k.ID) + len(k.Fingerprint) + size)
+	}
+	if n, err := s.TotalBytes(); err != nil || n != want {
+		t.Fatalf("got %d, %v, want %d", n, err, want)
+	}
+	// Temporary files and files that are not ours are not counted.
+	dir, _ := s.path(key("doc-0", 1))
+	os.WriteFile(filepath.Join(dir, "x.tmp"), make([]byte, 500), 0o644)
+	os.WriteFile(filepath.Join(s.root, "README"), make([]byte, 500), 0o644)
+	if n, _ := s.TotalBytes(); n != want {
+		t.Fatalf("with stray files got %d, want %d", n, want)
+	}
+	mustPut(t, s, key("doc-2", 1), make([]byte, 1)) // overwrite with a smaller blob
+	want -= 999
+	if err := s.Delete(ctx, key("doc-1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	want -= int64(fixedLen + len("doc-1") + len("fp-a") + 10)
+	if n, _ := s.TotalBytes(); n != want {
+		t.Fatalf("after overwrite and delete got %d, want %d", n, want)
 	}
 }
 

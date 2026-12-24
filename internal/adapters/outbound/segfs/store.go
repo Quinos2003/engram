@@ -269,6 +269,32 @@ func (s *Store) Delete(ctx context.Context, key domain.SegmentKey) error {
 	return nil
 }
 
+// TotalBytes returns the size of all stored segment files added up. It
+// counts file sizes, so it includes the few dozen bytes of key and checksum
+// each file carries, and not what the filesystem adds on top. It reads the
+// directory tree on every call.
+func (s *Store) TotalBytes() (int64, error) {
+	var total int64
+	err := s.walk(func(path string, d fs.DirEntry) error {
+		if !strings.HasSuffix(d.Name(), segExt) {
+			return nil
+		}
+		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // deleted while we were looking
+		}
+		if err != nil {
+			return err
+		}
+		total += info.Size()
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("segfs: %w", err)
+	}
+	return total, nil
+}
+
 // syncDir flushes a directory so a rename or removal in it survives a crash.
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
