@@ -1,0 +1,441 @@
+package lsm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	iofs "io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/Quinos2003/engram/internal/core/domain"
+	"github.com/Quinos2003/engram/internal/core/ports"
+)
+
+// Options tunes a store. The zero value is usable.
+type Options struct {
+	// MemtableBytes is the memtable size that triggers a flush to a table.
+	// Default 4 MiB.
+	MemtableBytes int
+	// CompactAt is the table count that triggers a merge of all tables
+	// into one. Default 4. A negative value turns automatic merges off.
+	CompactAt int
+	// BlockBytes is the target size of a table data block. Default 4096.
+	BlockBytes int
+	// FS is the filesystem to use. Default is the real one.
+	FS FS
+}
+
+func (o Options) withDefaults() Options {
+	if o.MemtableBytes <= 0 {
+		o.MemtableBytes = 4 << 20
+	}
+	if o.CompactAt == 0 {
+		o.CompactAt = 4
+	}
+	if o.BlockBytes <= 0 {
+		o.BlockBytes = 4096
+	}
+	if o.FS == nil {
+		o.FS = OSFS{}
+	}
+	return o
+}
+
+// maxEntryBytes bounds one record version. The WAL stores the entry length
+// in 32 bits.
+const maxEntryBytes = 1 << 30
+
+var (
+	// ErrClosed is returned by every call on a closed store.
+	ErrClosed = errors.New("lsm: store is closed")
+	// ErrTooLarge is returned by Append for a record over the size limit.
+	ErrTooLarge = errors.New("lsm: record is too large")
+)
+
+// DB is the record log. It implements ports.RecordLog.
+type DB struct {
+	dir  string
+	fs   FS
+	opts Options
+	lock *os.File
+
+	// writeMu serialises everything that changes the store: Append, Flush,
+	// Compact and Close. There is one writer at a time.
+	writeMu sync.Mutex
+
+	// mu guards the fields readers use. Writers change them only while
+	// holding both writeMu and mu, so a writer may read them under writeMu
+	// alone.
+	mu      sync.RWMutex
+	mem     *memtable
+	tables  []*table // oldest first
+	lastSeq uint64
+	closed  bool
+
+	// Writer state, guarded by writeMu.
+	wal    *wal
+	man    manifest
+	failed error
+}
+
+var _ ports.RecordLog = (*DB)(nil)
+
+// Open opens the store in dir, creating it if needed, and recovers it to
+// the last acknowledged write. It returns ErrLocked if another open store
+// holds the directory and an error wrapping domain.ErrCorrupt if a file
+// fails its checks.
+func Open(dir string, opts Options) (*DB, error) {
+	opts = opts.withDefaults()
+	if err := opts.FS.MkdirAll(dir); err != nil {
+		return nil, err
+	}
+	lock, err := lockDir(filepath.Join(dir, lockName))
+	if err != nil {
+		return nil, err
+	}
+	db := &DB{dir: dir, fs: opts.FS, opts: opts, lock: lock, mem: newMemtable()}
+	if err := db.recover(); err != nil {
+		db.closeFiles()
+		return nil, err
+	}
+	return db, nil
+}
+
+// recover brings the in-memory state in line with the directory.
+func (db *DB) recover() error {
+	names, err := db.fs.ReadDir(db.dir)
+	if err != nil {
+		return err
+	}
+	var walNums, tableNums []uint64
+	dirty := false
+	for _, name := range names {
+		if strings.HasSuffix(name, tmpSuffix) {
+			// A temp file is a write that never got renamed into place.
+			if err := db.fs.Remove(filepath.Join(db.dir, name)); err != nil {
+				return err
+			}
+			dirty = true
+			continue
+		}
+		switch num, suffix, ok := parseFileName(name); {
+		case !ok:
+		case suffix == walSuffix:
+			walNums = append(walNums, num)
+		case suffix == tableSuffix:
+			tableNums = append(tableNums, num)
+		}
+	}
+
+	man, found, err := readManifest(db.fs, db.dir)
+	if err != nil {
+		return err
+	}
+	if !found {
+		if man, err = db.initEmpty(walNums, tableNums); err != nil {
+			return err
+		}
+		walNums = []uint64{man.walNum}
+	}
+	db.man = man
+
+	// Files the manifest does not name are leftovers of a flush or merge
+	// that did not reach its manifest update, or files a finished one had
+	// not yet deleted. Either way nothing live is in them.
+	live := make(map[uint64]bool, len(man.tables))
+	for _, t := range man.tables {
+		live[t.num] = true
+	}
+	for _, num := range tableNums {
+		if !live[num] {
+			if err := db.fs.Remove(tablePath(db.dir, num)); err != nil {
+				return err
+			}
+			dirty = true
+		}
+	}
+	for _, num := range walNums {
+		if num != man.walNum {
+			if err := db.fs.Remove(walPath(db.dir, num)); err != nil {
+				return err
+			}
+			dirty = true
+		}
+	}
+	if dirty {
+		if err := db.fs.SyncDir(db.dir); err != nil {
+			return err
+		}
+	}
+
+	last := uint64(0)
+	for _, meta := range man.tables {
+		t, err := openTable(db.fs, db.dir, meta)
+		if err != nil {
+			return err
+		}
+		db.tables = append(db.tables, t)
+		last = meta.maxSeq
+	}
+
+	w, entries, err := openWAL(db.fs, walPath(db.dir, man.walNum))
+	if errors.Is(err, iofs.ErrNotExist) {
+		return corruptf("wal %d is in the manifest but missing", man.walNum)
+	}
+	if err != nil {
+		return err
+	}
+	db.wal = w
+	for _, e := range entries {
+		// The WAL continues exactly where the tables stop. A gap means a
+		// file was lost or swapped.
+		if e.seq != last+1 {
+			return corruptf("wal holds sequence %d after %d", e.seq, last)
+		}
+		db.mem.put(e)
+		last = e.seq
+	}
+	db.lastSeq = last
+	return nil
+}
+
+// initEmpty sets up a directory that has no manifest. That is only valid
+// for a directory with no data in it: tables or a WAL with entries but no
+// manifest mean the manifest was lost.
+func (db *DB) initEmpty(walNums, tableNums []uint64) (manifest, error) {
+	if len(tableNums) > 0 {
+		return manifest{}, corruptf("tables exist but there is no manifest")
+	}
+	for _, num := range walNums {
+		// A crash during the very first open can leave an empty WAL.
+		path := walPath(db.dir, num)
+		f, err := db.fs.Open(path)
+		if err != nil {
+			return manifest{}, err
+		}
+		size, err := f.Size()
+		f.Close()
+		if err != nil {
+			return manifest{}, err
+		}
+		if size > int64(walHeaderLen) {
+			return manifest{}, corruptf("wal %d has entries but there is no manifest", num)
+		}
+		if err := db.fs.Remove(path); err != nil {
+			return manifest{}, err
+		}
+	}
+	// The WAL must exist durably before a manifest names it.
+	man := manifest{nextFile: 2, walNum: 1}
+	w, err := createWAL(db.fs, walPath(db.dir, man.walNum))
+	if err != nil {
+		return manifest{}, err
+	}
+	if err := w.close(); err != nil {
+		return manifest{}, err
+	}
+	if err := db.fs.SyncDir(db.dir); err != nil {
+		return manifest{}, err
+	}
+	if err := writeManifest(db.fs, db.dir, man); err != nil {
+		return manifest{}, err
+	}
+	return man, nil
+}
+
+// closeFiles closes whatever is open and releases the directory lock.
+func (db *DB) closeFiles() error {
+	var first error
+	keep := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	if db.wal != nil {
+		keep(db.wal.close())
+		db.wal = nil
+	}
+	for _, t := range db.tables {
+		keep(t.close())
+	}
+	db.tables = nil
+	if db.lock != nil {
+		keep(unlockDir(db.lock))
+		db.lock = nil
+	}
+	return first
+}
+
+// Close releases the store. The memtable is not flushed: its content is in
+// the WAL and is replayed on the next open.
+func (db *DB) Close() error {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.closed {
+		return nil
+	}
+	db.closed = true
+	return db.closeFiles()
+}
+
+// writable reports why the store cannot take a write, if it cannot. The
+// caller holds writeMu.
+func (db *DB) writable() error {
+	if db.closed {
+		return ErrClosed
+	}
+	if db.failed != nil {
+		return fmt.Errorf("lsm: store refuses writes after an earlier write error; reopen it: %w", db.failed)
+	}
+	return nil
+}
+
+// Append assigns the next sequence, writes the version to the WAL, fsyncs
+// and then makes it visible to readers.
+//
+// If the WAL write or fsync fails, the store stops taking writes until it
+// is reopened, because it can no longer tell what is on disk. A write that
+// returned an error may still be found after a reopen if its bytes did
+// reach the disk.
+func (db *DB) Append(ctx context.Context, id domain.RecordID, text string, deleted bool) (domain.Seq, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if id == "" {
+		return 0, domain.ErrEmptyID
+	}
+	if len(id)+len(text) > maxEntryBytes {
+		return 0, ErrTooLarge
+	}
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
+	if err := db.writable(); err != nil {
+		return 0, err
+	}
+	e := entry{id: string(id), seq: db.lastSeq + 1, deleted: deleted, text: text}
+	if err := db.wal.append(e); err != nil {
+		db.failed = err
+		return 0, fmt.Errorf("lsm: wal append: %w", err)
+	}
+	db.mu.Lock()
+	db.mem.put(e)
+	db.lastSeq = e.seq
+	db.mu.Unlock()
+	return domain.Seq(e.seq), nil
+}
+
+// lookup finds the newest version of id with seq <= asOf. The caller holds
+// mu.
+func (db *DB) lookup(id string, asOf uint64) (entry, bool, error) {
+	// Every sequence in the memtable is newer than every sequence in a
+	// table, so a hit here is the answer.
+	if e, ok := db.mem.get(id, asOf); ok {
+		return e, true, nil
+	}
+	var best entry
+	found := false
+	for i := len(db.tables) - 1; i >= 0; i-- {
+		t := db.tables[i]
+		if t.meta.minSeq > asOf || (found && t.meta.maxSeq < best.seq) {
+			continue
+		}
+		e, ok, err := t.get(id, asOf)
+		if err != nil {
+			return entry{}, false, err
+		}
+		if ok && (!found || e.seq > best.seq) {
+			best, found = e, true
+		}
+	}
+	return best, found, nil
+}
+
+// Get returns the newest version of id with Seq <= asOf, or
+// domain.ErrNotFound if there is none or it is a tombstone.
+func (db *DB) Get(ctx context.Context, id domain.RecordID, asOf domain.Seq) (domain.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.Record{}, err
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if db.closed {
+		return domain.Record{}, ErrClosed
+	}
+	e, ok, err := db.lookup(string(id), uint64(asOf))
+	if err != nil {
+		return domain.Record{}, err
+	}
+	if !ok || e.deleted {
+		return domain.Record{}, domain.ErrNotFound
+	}
+	return domain.Record{ID: domain.RecordID(e.id), Seq: domain.Seq(e.seq), Text: e.text}, nil
+}
+
+// Scan returns the records live at asOf, ordered by ID.
+func (db *DB) Scan(ctx context.Context, asOf domain.Seq) ([]domain.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if db.closed {
+		return nil, ErrClosed
+	}
+	srcs := []iterator{db.mem.iter()}
+	for _, t := range db.tables {
+		if t.meta.minSeq <= uint64(asOf) {
+			srcs = append(srcs, t.iter())
+		}
+	}
+	it := newMergeIter(srcs...)
+	var (
+		out    []domain.Record
+		cur    string
+		picked bool // the version of cur that is live at asOf was already seen
+		first  = true
+	)
+	for n := 0; ; n++ {
+		if n%256 == 255 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		e, ok, err := it.next()
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return out, nil
+		}
+		if first || e.id != cur {
+			cur, picked, first = e.id, false, false
+		}
+		// Versions of one ID arrive newest first, so the first one at or
+		// before asOf decides whether the ID is live.
+		if picked || e.seq > uint64(asOf) {
+			continue
+		}
+		picked = true
+		if !e.deleted {
+			out = append(out, domain.Record{ID: domain.RecordID(e.id), Seq: domain.Seq(e.seq), Text: e.text})
+		}
+	}
+}
+
+// LastSeq returns the sequence of the latest write, zero if there is none.
+func (db *DB) LastSeq(ctx context.Context) (domain.Seq, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if db.closed {
+		return 0, ErrClosed
+	}
+	return domain.Seq(db.lastSeq), nil
+}
