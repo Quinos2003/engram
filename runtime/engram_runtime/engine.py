@@ -123,7 +123,7 @@ class Engine:
         self.key = self.fingerprint.key()
         with torch.inference_mode():
             out = self._forward(self.prefix_ids, 0, None)
-        self._prefix = [(l.keys, l.values) for l in out.past_key_values.layers]
+        self._prefix = [(l.keys, l.values) for l in out.cache.layers]
 
     # tokens
 
@@ -194,7 +194,7 @@ class Engine:
         base = len(self.prefix_ids)
         out = self._forward(ids, base, self._cache(self._prefix))
         keys, values = [], []
-        for layer in out.past_key_values.layers:
+        for layer in out.cache.layers:
             # clone, so the segment does not keep the whole cache alive
             keys.append(layer.keys[0, :, base:].clone())
             values.append(layer.values[0, :, base:].clone())
@@ -227,7 +227,7 @@ class Engine:
             if cancelled():
                 raise Cancelled()
             o = self._forward(x, pos, cache)
-            cache = o.past_key_values
+            cache = o.cache
             pos += len(x)
             t = int(o.logits[0, -1].argmax())
             if first is None:

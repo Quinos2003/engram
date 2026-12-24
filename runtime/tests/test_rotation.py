@@ -44,7 +44,7 @@ def test_shifting_a_whole_cache_leaves_logits_unchanged(engine):
     ctx = ctx[: -len(engine.query_end_ids) - 1]  # prefix and record only
     with torch.inference_mode():
         plain = engine._forward(ctx + q, 0, None).logits[0, -1]
-        cache = engine._forward(ctx, 0, None).past_key_values
+        cache = engine._forward(ctx, 0, None).cache
         delta = torch.full((len(ctx),), 37)
         moved = engine._cache(
             [(rotate(l.keys, delta, engine.inv_freq), l.values) for l in cache.layers])
