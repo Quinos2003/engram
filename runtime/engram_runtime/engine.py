@@ -21,9 +21,11 @@ from typing import Callable
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, DynamicCache
+from transformers.utils import logging as hf_logging
 
 from . import wire
-from .fingerprint import Fingerprint, layout_hash, tokenizer_hash, weights_hash
+from .fingerprint import (Fingerprint, layout_hash, rope_positions, tokenizer_hash,
+                          weights_hash)
 
 DEFAULT_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
 
@@ -50,7 +52,7 @@ class Cancelled(Exception):
 class Limits:
     max_record_tokens: int = 1024
     max_records: int = 4096
-    max_context_tokens: int = 16384  # prompt plus generated tokens
+    max_context_tokens: int = 16384  # prompt plus new tokens; the model window if smaller
     max_new_tokens: int = 512
     max_text_bytes: int = 64 * 1024  # one record or one query
 
@@ -76,6 +78,7 @@ class Engine:
                  allow_download: bool = False):
         self.limits = limits or Limits()
         local = not allow_download
+        hf_logging.disable_progress_bar()
         self.tok = AutoTokenizer.from_pretrained(name, local_files_only=local)
         self.model = AutoModelForCausalLM.from_pretrained(
             name, dtype=torch.float32, local_files_only=local
@@ -111,6 +114,8 @@ class Engine:
             revision=revision,
             tokenizer=tokenizer_hash(directory),
             prefix=layout_hash(self.prefix_ids, RECORD_END),
+            dtype=str(self.model.dtype).removeprefix("torch."),
+            positions=rope_positions(self.inv_freq.double().tolist(), self.shape.head_dim),
             layers=self.shape.layers,
             kv_heads=self.shape.kv_heads,
             head_dim=self.shape.head_dim,
@@ -157,9 +162,9 @@ class Engine:
                 "too_large", f"max_tokens is over {self.limits.max_new_tokens}", 413)
         if prompt_tokens + max_tokens > self.max_positions:
             raise RequestError(
-                "too_large",
-                f"prompt of {prompt_tokens} tokens plus {max_tokens} new tokens is over "
-                f"{self.max_positions}", 413)
+                "context_size",
+                f"prompt of {prompt_tokens} tokens plus {max_tokens} new tokens does not fit "
+                f"the window of {self.max_positions}", 422)
         return max_tokens
 
     # model
@@ -190,8 +195,9 @@ class Engine:
         out = self._forward(ids, base, self._cache(self._prefix))
         keys, values = [], []
         for layer in out.past_key_values.layers:
-            keys.append(layer.keys[0, :, base:].contiguous())
-            values.append(layer.values[0, :, base:].contiguous())
+            # clone, so the segment does not keep the whole cache alive
+            keys.append(layer.keys[0, :, base:].clone())
+            values.append(layer.values[0, :, base:].clone())
         return wire.Segment(self.key, len(ids), base, keys, values)
 
     def compose(self, segs: list[wire.Segment]):

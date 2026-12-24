@@ -20,6 +20,8 @@ def test_fingerprint_describes_the_loaded_model(engine):
     assert fp.kv_heads == cfg.num_key_value_heads
     assert fp.head_dim * cfg.num_attention_heads == cfg.hidden_size
     assert len(fp.revision) == 40 and len(fp.tokenizer) == 64 and len(fp.prefix) == 64
+    assert fp.dtype == "float32" == str(next(engine.model.parameters()).dtype)[6:]
+    assert fp.positions == "rope:1000000"
     assert engine.key == fp.key()
 
 
@@ -148,9 +150,16 @@ def test_oversized_inputs_are_refused(engine, segments):
     with pytest.raises(RequestError) as e:
         engine.generate_segments(segments[:1], "q", engine.limits.max_new_tokens + 1)
     assert e.value.code == "too_large"
+
+
+def test_context_over_the_window_is_its_own_error(engine, segments):
     with pytest.raises(RequestError) as e:
-        engine.generate_texts(["a b c " * 900] * 20, "q", 4)  # over the context limit
-    assert e.value.code == "too_large"
+        engine.generate_texts(["a b c " * 300] * 20, "q", 4)
+    assert (e.value.code, e.value.status) == ("context_size", 422)
+    many = segments * (engine.max_positions // sum(s.tokens for s in segments) + 1)
+    with pytest.raises(RequestError) as e:
+        engine.generate_segments(many, "q", 4)
+    assert (e.value.code, e.value.status) == ("context_size", 422)
 
 
 @pytest.mark.parametrize("max_tokens", [0, -1, None, "4", True, 1.5])
