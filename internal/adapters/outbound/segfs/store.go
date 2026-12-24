@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -45,6 +46,12 @@ const (
 	tmpExt  = ".tmp"
 	// fixedLen is the size of a file with an empty key and an empty blob.
 	fixedLen = 4 + 1 + 4 + 8 + 4 + 8 + 4
+
+	// DefaultMaxFileBytes is the largest segment file a store reads or
+	// writes unless told otherwise. It fits the largest blob the codecs
+	// produce by default, which is 2^28 values at 4 bytes each, with 1 MiB
+	// to spare for the blob header, the key and the checksum.
+	DefaultMaxFileBytes = 4<<28 + 1<<20
 )
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
@@ -53,18 +60,36 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 // use by one process. Two processes must not share a directory: Open removes
 // temporary files, which would break a write in flight in the other.
 type Store struct {
-	root string
+	root    string
+	maxFile int64
+}
+
+// Option changes how a store is opened.
+type Option func(*Store)
+
+// WithMaxFileBytes sets the largest segment file the store reads or writes.
+// Get treats a larger file as damaged and never reads it into memory. Put
+// refuses a blob that would make one.
+func WithMaxFileBytes(n int64) Option {
+	return func(s *Store) {
+		if n > 0 {
+			s.maxFile = n
+		}
+	}
 }
 
 var _ ports.SegmentStore = (*Store)(nil)
 
 // Open returns a store on dir, creating it if needed. It removes temporary
 // files left behind by a write that did not finish.
-func Open(dir string) (*Store, error) {
+func Open(dir string, opts ...Option) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("segfs: %w", err)
 	}
-	s := &Store{root: dir}
+	s := &Store{root: dir, maxFile: DefaultMaxFileBytes}
+	for _, o := range opts {
+		o(s)
+	}
 	err := s.walk(func(path string, d fs.DirEntry) error {
 		if strings.HasSuffix(d.Name(), tmpExt) {
 			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -154,6 +179,9 @@ func (s *Store) Put(ctx context.Context, key domain.SegmentKey, blob []byte) (er
 	if err := checkKey(key); err != nil {
 		return err
 	}
+	if size := int64(fixedLen+keyLen(key)-16) + int64(len(blob)); size > s.maxFile {
+		return fmt.Errorf("segfs: segment file of %d bytes is over the limit of %d", size, s.maxFile)
+	}
 	dir, file := s.path(key)
 	if err := os.Mkdir(dir, 0o755); err == nil {
 		if err := syncDir(s.root); err != nil {
@@ -202,23 +230,55 @@ func (s *Store) Put(ctx context.Context, key domain.SegmentKey, blob []byte) (er
 // Get returns the blob stored under the key. It returns domain.ErrNotFound
 // if there is none. A file that fails its checksum or holds another key also
 // counts as not found, and the error then matches domain.ErrCorrupt as well.
+// So does a file over the store's size limit, which is not read at all.
 func (s *Store) Get(ctx context.Context, key domain.SegmentKey) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	_, file := s.path(key)
-	data, err := os.ReadFile(file)
+	data, err := s.read(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, domain.ErrNotFound
 	}
-	if err != nil {
+	var blob []byte
+	if err == nil {
+		blob, err = parse(data, key)
+	} else if !errors.Is(err, errTooLarge) {
 		return nil, fmt.Errorf("segfs: %w", err)
 	}
-	blob, err := parse(data, key)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w: segfs: %s: %s", domain.ErrNotFound, domain.ErrCorrupt, filepath.Base(file), err)
 	}
 	return blob, nil
+}
+
+var errTooLarge = errors.New("file is over the size limit")
+
+// read returns a file's contents. It checks the size before it allocates, and
+// stops at the limit even if the file grows while it is being read.
+func (s *Store) read(file string) ([]byte, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(file))
+	}
+	size := info.Size()
+	if size > s.maxFile {
+		return nil, fmt.Errorf("%w: %d bytes, limit %d", errTooLarge, size, s.maxFile)
+	}
+	data := make([]byte, size)
+	n, err := io.ReadFull(f, data)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && err != io.EOF {
+		return nil, err
+	}
+	return data[:n], nil
 }
 
 // parse checks a file's contents against the key it should hold and returns

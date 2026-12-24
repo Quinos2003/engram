@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -491,5 +492,69 @@ func TestOpenFailsOnAFile(t *testing.T) {
 	}
 	if _, err := Open(file); err == nil {
 		t.Fatal("opened a store on a regular file")
+	}
+}
+
+func TestGetRefusesAnOversizedFile(t *testing.T) {
+	const limit = 4096
+	s, err := Open(filepath.Join(t.TempDir(), "segments"), WithMaxFileBytes(limit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := key("doc", 1)
+	room := limit - fixedLen - len(k.ID) - len(k.Fingerprint)
+	mustPut(t, s, k, make([]byte, room)) // a file of exactly the limit is fine
+	if got := mustGet(t, s, k); len(got) != room {
+		t.Fatalf("got %d bytes, want %d", len(got), room)
+	}
+	if err := s.Put(ctx, k, make([]byte, room+1)); err == nil {
+		t.Fatal("put of a blob over the limit succeeded")
+	}
+	if got := mustGet(t, s, k); len(got) != room {
+		t.Fatal("a refused put changed the stored blob")
+	}
+
+	// A sound file one byte over the limit, written by a store with a
+	// larger limit.
+	wide, err := Open(s.root, WithMaxFileBytes(2*limit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustPut(t, wide, k, make([]byte, room+1))
+	if _, err := s.Get(ctx, k); !errors.Is(err, domain.ErrNotFound) || !errors.Is(err, domain.ErrCorrupt) {
+		t.Fatalf("file one byte over the limit: %v", err)
+	}
+	if got := mustGet(t, wide, k); len(got) != room+1 {
+		t.Fatal("the wider store cannot read its own file")
+	}
+	// A put within the limit replaces it.
+	mustPut(t, s, k, []byte("small again"))
+	if got := mustGet(t, s, k); string(got) != "small again" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A file far larger than memory must be refused from its size alone. The file
+// is sparse, so it takes no disk space.
+func TestGetDoesNotReadAHugeSparseFile(t *testing.T) {
+	s := open(t)
+	k := key("doc", 1)
+	mustPut(t, s, k, []byte("x"))
+	_, file := s.path(k)
+	if err := os.Truncate(file, 1<<40); err != nil {
+		t.Skipf("cannot make a sparse file here: %v", err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := s.Get(ctx, k)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, domain.ErrNotFound) || !errors.Is(err, domain.ErrCorrupt) {
+		t.Fatalf("1 TiB sparse file: %v", err)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
+		t.Fatalf("refusing the file allocated %d bytes", got)
+	}
+	if err := s.Delete(ctx, k); err != nil {
+		t.Fatal(err)
 	}
 }
