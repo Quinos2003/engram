@@ -84,17 +84,23 @@ func (m manifest) check() error {
 		return corruptf("manifest names wal %d with next file %d", m.walNum, m.nextFile)
 	}
 	seen := map[uint64]bool{m.walNum: true}
-	var prevMax uint64
+	// Tables are listed oldest first. Each one holds every sequence in its
+	// range exactly once, the first range starts at 1 and each range starts
+	// right after the previous one ends. A flush writes the next unbroken
+	// run of sequences, and a merge only joins tables that are neighbours
+	// in this list, so both keep the rule. A manifest that lost a table
+	// from the front or the middle breaks it.
+	next := uint64(1)
 	for _, t := range m.tables {
 		if t.num == 0 || t.num >= m.nextFile || seen[t.num] {
 			return corruptf("manifest table number %d", t.num)
 		}
 		seen[t.num] = true
-		// Tables are listed oldest first and never share a sequence.
-		if t.entries == 0 || t.minSeq <= prevMax || t.maxSeq < t.minSeq {
-			return corruptf("manifest table %d covers sequences %d to %d", t.num, t.minSeq, t.maxSeq)
+		if t.minSeq != next || t.maxSeq < t.minSeq || t.entries != t.maxSeq-t.minSeq+1 {
+			return corruptf("manifest table %d holds %d versions for sequences %d to %d, expected to start at %d",
+				t.num, t.entries, t.minSeq, t.maxSeq, next)
 		}
-		prevMax = t.maxSeq
+		next = t.maxSeq + 1
 	}
 	return nil
 }

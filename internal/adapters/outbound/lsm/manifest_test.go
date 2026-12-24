@@ -82,7 +82,12 @@ func TestManifestRejectsImpossibleContent(t *testing.T) {
 		"wal number zero":      {nextFile: 2, walNum: 0},
 		"wal past next file":   {nextFile: 2, walNum: 2},
 		"table reuses wal":     {nextFile: 5, walNum: 1, tables: []tableMeta{{num: 1, size: 1, entries: 1, minSeq: 1, maxSeq: 1}}},
-		"overlapping tables":   {nextFile: 5, walNum: 4, tables: []tableMeta{{num: 1, size: 1, entries: 2, minSeq: 1, maxSeq: 5}, {num: 2, size: 1, entries: 2, minSeq: 5, maxSeq: 6}}},
+		"overlapping tables":   {nextFile: 5, walNum: 4, tables: []tableMeta{{num: 1, size: 1, entries: 5, minSeq: 1, maxSeq: 5}, {num: 2, size: 1, entries: 2, minSeq: 5, maxSeq: 6}}},
+		"first table missing":  {nextFile: 5, walNum: 4, tables: []tableMeta{{num: 2, size: 1, entries: 2, minSeq: 6, maxSeq: 7}}},
+		"middle table missing": {nextFile: 5, walNum: 4, tables: []tableMeta{{num: 1, size: 1, entries: 5, minSeq: 1, maxSeq: 5}, {num: 3, size: 1, entries: 2, minSeq: 9, maxSeq: 10}}},
+		"tables out of order":  {nextFile: 5, walNum: 4, tables: []tableMeta{{num: 2, size: 1, entries: 2, minSeq: 6, maxSeq: 7}, {num: 1, size: 1, entries: 5, minSeq: 1, maxSeq: 5}}},
+		"versions missing":     {nextFile: 5, walNum: 4, tables: []tableMeta{{num: 1, size: 1, entries: 4, minSeq: 1, maxSeq: 5}}},
+		"too many versions":    {nextFile: 5, walNum: 4, tables: []tableMeta{{num: 1, size: 1, entries: 6, minSeq: 1, maxSeq: 5}}},
 		"table with no rows":   {nextFile: 5, walNum: 4, tables: []tableMeta{{num: 1, size: 1, minSeq: 1, maxSeq: 1}}},
 		"table past next file": {nextFile: 5, walNum: 4, tables: []tableMeta{{num: 6, size: 1, entries: 1, minSeq: 1, maxSeq: 1}}},
 	}
