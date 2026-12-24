@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -56,6 +57,29 @@ func TestFaultFSPowerLossModels(t *testing.T) {
 	fsys.powerLoss(t, loseAll)
 	if read(dir, "durable") != "0123456789" || read(dir, "old") != "old" || read(dir, "new.tmp") != "<missing>" || read(dir, "gone") != "" {
 		t.Errorf("loseAll: durable=%q old=%q new.tmp=%q gone=%q", read(dir, "durable"), read(dir, "old"), read(dir, "new.tmp"), read(dir, "gone"))
+	}
+
+	fsys, dir = setup(t)
+	fsys.powerLoss(t, zeroFill)
+	if read(dir, "durable") != "0123456789\x00\x00\x00\x00\x00" || read(dir, "old") != "new" {
+		t.Errorf("zeroFill: durable=%q old=%q", read(dir, "durable"), read(dir, "old"))
+	}
+
+	fsys, dir = setup(t)
+	fsys.powerLoss(t, garbageFill)
+	if d := read(dir, "durable"); len(d) != 15 || d[:10] != "0123456789" || d[10:] == "abcde" || d[10:] == "\x00\x00\x00\x00\x00" {
+		t.Errorf("garbageFill: durable=%q", d)
+	}
+
+	for seed := int64(0); seed < 20; seed++ {
+		fsys, dir = setup(t)
+		fsys.rng.Seed(seed)
+		fsys.powerLoss(t, zeroPartial)
+		d := read(dir, "durable")
+		kept := strings.TrimRight(d, "\x00")
+		if len(d) != 15 || len(kept) < 10 || kept != "0123456789abcde"[:len(kept)] {
+			t.Errorf("zeroPartial seed %d: durable=%q", seed, d)
+		}
 	}
 
 	for seed := int64(0); seed < 20; seed++ {

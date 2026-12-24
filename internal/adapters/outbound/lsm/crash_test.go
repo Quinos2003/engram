@@ -1,8 +1,10 @@
 package lsm
 
 import (
+	"errors"
 	"fmt"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,6 +31,7 @@ func crashOptions(fsys FS) Options {
 type crashState struct {
 	ref      *refLog        // acknowledged writes
 	inFlight *domain.Record // the write that returned an error, if any
+	refused  int            // times the default open refused the directory
 }
 
 // append writes one record and reports whether the run can go on.
@@ -70,9 +73,28 @@ func (c *crashState) workload(db *DB, fsys *faultFS, writes int) {
 // verify reopens the directory on the real filesystem and checks the rule
 // above. It then writes more, reopens again and checks again, to show the
 // recovered store is a working store.
-func (c *crashState) verify(t *testing.T, dir string) {
+//
+// strict says the default open must succeed. It is false only for the
+// models that can leave garbage in the WAL tail: there the default open may
+// refuse with ErrCorrupt, and then an open with RecoverTornTail must
+// succeed, report what it cut, and still hold every acknowledged write.
+func (c *crashState) verify(t *testing.T, dir string, strict bool) {
 	t.Helper()
 	db, err := Open(dir, crashOptions(nil))
+	if err != nil && !strict && errors.Is(err, domain.ErrCorrupt) {
+		c.refused++
+		opts := crashOptions(nil)
+		opts.RecoverTornTail = true
+		if db, err = Open(dir, opts); err == nil {
+			rep := db.TailRecovery()
+			if rep == nil {
+				t.Fatal("the default open refused, but the recovering open cut nothing")
+			}
+			if saved, rerr := os.ReadFile(rep.SavedTo); rerr != nil || int64(len(saved)) != rep.Bytes {
+				t.Fatalf("saved tail: %d bytes, %v; report says %d", len(saved), rerr, rep.Bytes)
+			}
+		}
+	}
 	if err != nil {
 		t.Fatalf("open after crash: %v", err)
 	}
@@ -104,8 +126,13 @@ func (c *crashState) verify(t *testing.T, dir string) {
 	}
 }
 
+// strictModel reports whether the default open has to accept what the
+// model leaves behind. Only models that put non-zero garbage where
+// unsynced bytes were may be refused.
+func strictModel(model int) bool { return model != garbageFill && model != zeroPartial }
+
 func modelName(model int) string {
-	return [...]string{"keepAll", "loseAll", "loseRandom"}[model]
+	return [...]string{"keepAll", "loseAll", "loseRandom", "zeroFill", "garbageFill", "zeroPartial"}[model]
 }
 
 func (op fsOp) String() string {
@@ -156,7 +183,7 @@ func TestCrashAtEveryOperation(t *testing.T) {
 		}
 		op := fsys.trace[len(fsys.trace)-1]
 		died[op.String()[:strings.IndexByte(op.String(), ' ')]+" "+filepath.Ext(strings.TrimSuffix(op.path, tmpSuffix))]++
-		model := at % 3
+		model := at % numModels
 		fsys.powerLoss(t, model)
 
 		if at%2 == 1 {
@@ -175,7 +202,7 @@ func TestCrashAtEveryOperation(t *testing.T) {
 						at, op, modelName(model), len(c.ref.recs), c.inFlight != nil)
 				}
 			}()
-			c.verify(t, dir)
+			c.verify(t, dir, strictModel(model))
 		}()
 		if t.Failed() {
 			return
@@ -203,6 +230,8 @@ type crashPoint struct {
 	act func(c *crashState, db *DB) bool
 	// wantError says act must fail: the crash is inside the call itself.
 	wantError bool
+	// unsyncedEntry says the crash leaves one whole, unsynced WAL entry.
+	unsyncedEntry bool
 }
 
 func nth(n int, match func(fsOp) bool) func() func(fsOp) bool {
@@ -255,7 +284,7 @@ func TestCrashPoints(t *testing.T) {
 			// The entry is fully written but not fsynced. Append must fail.
 			// The entry may or may not survive; either way no acknowledged
 			// write is affected.
-			name: "wal entry written, before fsync", setup: someWrites, act: oneAppend, wantError: true,
+			name: "wal entry written, before fsync", setup: someWrites, act: oneAppend, wantError: true, unsyncedEntry: true,
 			trigger: nth(1, func(op fsOp) bool { return op.kind == opSync && isWAL(op) }),
 		},
 		{
@@ -334,7 +363,7 @@ func TestCrashPoints(t *testing.T) {
 		},
 	}
 	for _, p := range points {
-		for model := keepAll; model <= loseRandom; model++ {
+		for model := keepAll; model < numModels; model++ {
 			t.Run(p.name+"/"+modelName(model), func(t *testing.T) {
 				dir := t.TempDir()
 				fsys := newFaultFS(int64(model) + 7)
@@ -358,7 +387,10 @@ func TestCrashPoints(t *testing.T) {
 				}
 				db.abandon()
 				fsys.powerLoss(t, model)
-				c.verify(t, dir)
+				c.verify(t, dir, strictModel(model))
+				if p.unsyncedEntry && model == garbageFill && c.refused != 1 {
+					t.Errorf("a whole garbage entry at the end of the wal: the default open refused %d times, want 1", c.refused)
+				}
 			})
 		}
 	}
@@ -373,7 +405,7 @@ func TestCrashAtEveryStepOfFlushAndMerge(t *testing.T) {
 	}
 	for name, step := range steps {
 		t.Run(name, func(t *testing.T) {
-			for model := keepAll; model <= loseRandom; model++ {
+			for model := keepAll; model < numModels; model++ {
 				for k := 0; ; k++ {
 					dir := t.TempDir()
 					fsys := newFaultFS(int64(k*3 + model))
@@ -404,7 +436,7 @@ func TestCrashAtEveryStepOfFlushAndMerge(t *testing.T) {
 					}
 					db.abandon()
 					fsys.powerLoss(t, model)
-					c.verify(t, dir)
+					c.verify(t, dir, strictModel(model))
 					if t.Failed() {
 						t.Fatalf("%s died at its step %d, model %s", name, k, modelName(model))
 					}

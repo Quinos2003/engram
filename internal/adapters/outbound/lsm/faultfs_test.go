@@ -228,10 +228,18 @@ func (f *faultFS) SyncDir(dir string) error {
 
 // Power-loss models.
 const (
-	keepAll    = iota // the process died; the OS wrote everything out
-	loseAll           // nothing that was not fsynced survived
-	loseRandom        // an arbitrary part of the unsynced state survived
+	keepAll     = iota // the process died; the OS wrote everything out
+	loseAll            // nothing that was not fsynced survived
+	loseRandom         // an arbitrary part of the unsynced state survived
+	zeroFill           // files kept their new size, but unsynced bytes read as zeros
+	garbageFill        // files kept their new size, but unsynced bytes are garbage
+	zeroPartial        // like zeroFill, but a prefix of the unsynced bytes did land
+	numModels
 )
+
+// The last three model a filesystem that records a file's new length before
+// its data is on disk. After a power cut the file has its full length, and
+// the part that was not fsynced holds zeros or stale blocks.
 
 // powerLoss rewinds the directory to a state the given model allows.
 // Directory changes are undone newest first, so what survives is a prefix
@@ -291,11 +299,28 @@ func (f *faultFS) powerLoss(t *testing.T, model int) {
 		if st.Size() <= durable {
 			continue
 		}
+		fill := func(from int64, zero bool) {
+			b := make([]byte, st.Size()-from)
+			if !zero {
+				f.rng.Read(b)
+			}
+			file, err := os.OpenFile(p, os.O_WRONLY, 0)
+			must(err)
+			_, err = file.WriteAt(b, from)
+			must(err)
+			must(file.Close())
+		}
 		switch model {
 		case loseAll:
 			must(os.Truncate(p, durable))
 		case loseRandom:
 			must(os.Truncate(p, durable+f.rng.Int63n(st.Size()-durable+1)))
+		case zeroFill:
+			fill(durable, true)
+		case garbageFill:
+			fill(durable, false)
+		case zeroPartial:
+			fill(durable+f.rng.Int63n(st.Size()-durable+1), true)
 		}
 	}
 }
