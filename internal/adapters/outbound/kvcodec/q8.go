@@ -23,7 +23,9 @@ import (
 //
 // Body, per tensor:
 //
-//	ranges    heads*dim pairs of (low float32, step float32), [head][dim]
+//	ranges    heads*dim pairs of (low float32, step float32), [head][dim].
+//	          Decode refuses a range that is not finite, has a negative
+//	          step, or ends beyond the largest float32.
 //	bytes     heads*tokens*dim quantized values, [head][token][dim]
 //	escapes   uvarint count, then per escape a uvarint index delta and a
 //	          float32 value. The index is (head*dim+d)*tokens+token and
@@ -214,6 +216,12 @@ func (q8Packer) unpack(body []byte, h header, layers []domain.LayerKV) error {
 				p := ranges[rangeLen*(hd*D+d):]
 				lo[d] = float64(math.Float32frombits(binary.LittleEndian.Uint32(p)))
 				step[d] = float64(math.Float32frombits(binary.LittleEndian.Uint32(p[4:])))
+				// A sound range is finite, does not run backwards and
+				// ends inside float32, so every value read from it is
+				// finite. This is false for NaN as well.
+				if !(step[d] >= 0 && math.Abs(lo[d]) <= math.MaxFloat32 && lo[d]+255*step[d] <= math.MaxFloat32) {
+					return corrupt("q8 tensor %d has a bad range for head %d dim %d", i, hd, d)
+				}
 			}
 			for t := 0; t < T; t++ {
 				qrow := data[(hd*T+t)*D : (hd*T+t+1)*D]

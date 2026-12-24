@@ -290,3 +290,68 @@ func TestDecodeGarbage(t *testing.T) {
 		}
 	}
 }
+
+func TestQ8RefusesBadRanges(t *testing.T) {
+	seg := smallSegment()
+	c := Q8()
+	good := mustEncode(t, c, seg)
+	f := locate("q8", seg.Fingerprint)
+	inf, nan := float32(math.Inf(1)), float32(math.NaN())
+	// Each case overwrites the low bound and step of one channel.
+	cases := []struct {
+		name     string
+		channel  int
+		lo, step float32
+	}{
+		{"NaN low", 0, nan, 0.5},
+		{"NaN step", 0, 1, nan},
+		{"+Inf low", 1, inf, 0.5},
+		{"-Inf low", 1, -inf, 0.5},
+		{"+Inf step", 2, 1, inf},
+		{"negative step", 3, 1, -0.5},
+		{"range past the largest float32", 4, math.MaxFloat32, 1e30},
+		{"last channel", 5, nan, nan},
+	}
+	for _, tc := range cases {
+		bad := bytes.Clone(good)
+		p := bad[f.body+rangeLen*tc.channel:]
+		binary.LittleEndian.PutUint32(p, math.Float32bits(tc.lo))
+		binary.LittleEndian.PutUint32(p[4:], math.Float32bits(tc.step))
+		if _, err := c.Decode(reseal(bad)); !errors.Is(err, domain.ErrCorrupt) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+	// A later tensor is checked too.
+	bad := bytes.Clone(good)
+	second := f.body + rangeLen*6 + 24 + 1 // ranges, bytes and empty escape list of the first
+	binary.LittleEndian.PutUint32(bad[second:], math.Float32bits(nan))
+	if _, err := c.Decode(reseal(bad)); !errors.Is(err, domain.ErrCorrupt) {
+		t.Errorf("NaN low in the second tensor: %v", err)
+	}
+}
+
+// The widest ranges a float32 channel can have still encode to something
+// Decode accepts, and decode to finite values.
+func TestQ8ExtremeRanges(t *testing.T) {
+	seg := synth(rand.New(rand.NewPCG(25, 26)), testFP(1, 1, 4), 3, synthOpts{})
+	k := seg.Layers[0].K // [token][dim], 3 tokens of 4 dims
+	set := func(d int, vals ...float32) {
+		for tok, v := range vals {
+			k[tok*4+d] = v
+		}
+	}
+	set(0, -math.MaxFloat32, 0, math.MaxFloat32)
+	set(1, math.MaxFloat32, math.MaxFloat32, 3e38)
+	set(2, math.SmallestNonzeroFloat32, 0, -math.SmallestNonzeroFloat32)
+	set(3, -math.MaxFloat32, -math.MaxFloat32, -math.MaxFloat32)
+	got, err := Q8().Decode(mustEncode(t, Q8(), seg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range got.Layers[0].K {
+		if v-v != 0 {
+			t.Errorf("value %d decoded to %g", i, v)
+		}
+	}
+	checkQ8Bound(t, seg, got)
+}
