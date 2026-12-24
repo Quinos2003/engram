@@ -27,4 +27,6 @@ var (
 	ErrFutureAsOf  = errors.New("engram: as-of sequence is ahead of the store")
 	ErrFingerprint = errors.New("engram: segment was built by a different model")
 	ErrCorrupt     = errors.New("engram: stored data failed its checksum")
+	ErrNotLoaded   = errors.New("engram: runtime does not hold that segment")
+	ErrContextSize = errors.New("engram: context does not fit the model window")
 )
