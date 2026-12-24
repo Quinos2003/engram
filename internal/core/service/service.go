@@ -200,10 +200,15 @@ func (s *Service) pick(ctx context.Context, at domain.Seq, ids []domain.RecordID
 		if err != nil {
 			return nil, err
 		}
+		seen := make(map[domain.RecordID]bool, len(recs))
 		for _, r := range recs {
 			if err := live(r, r.ID, at); err != nil {
 				return nil, err
 			}
+			if seen[r.ID] {
+				return nil, fmt.Errorf("engram: log returned %q twice in one scan: %w", r.ID, domain.ErrCorrupt)
+			}
+			seen[r.ID] = true
 		}
 		return recs, nil
 	}
