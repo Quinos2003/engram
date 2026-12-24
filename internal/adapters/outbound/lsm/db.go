@@ -34,6 +34,10 @@ type Options struct {
 	// operator has decided to give up whatever the damaged tail held: it
 	// can drop a write that was acknowledged.
 	RecoverTornTail bool
+	// VerifyOnOpen makes Open run Verify before it returns, so damage in
+	// any block is found at start-up and not at the first read or merge
+	// that reaches it. It reads the whole store.
+	VerifyOnOpen bool
 	// FS is the filesystem to use. Default is the real one.
 	FS FS
 }
@@ -138,6 +142,12 @@ func Open(dir string, opts Options) (*DB, error) {
 	if err := db.recover(); err != nil {
 		db.closeFiles()
 		return nil, err
+	}
+	if opts.VerifyOnOpen {
+		if err := db.Verify(context.Background()); err != nil {
+			db.closeFiles()
+			return nil, err
+		}
 	}
 	if opts.CompactAt > 0 {
 		db.bg.Add(1)
@@ -415,6 +425,10 @@ func (db *DB) lookup(id string, asOf uint64) (entry, bool, error) {
 
 // Get returns the newest version of id with Seq <= asOf, or
 // domain.ErrNotFound if there is none or it is a tombstone.
+//
+// asOf is an absolute sequence here. Zero is before the first write, so
+// Get(id, 0) is always ErrNotFound. "Zero means now" is a rule of the
+// service, which turns zero into LastSeq before it calls this.
 func (db *DB) Get(ctx context.Context, id domain.RecordID, asOf domain.Seq) (domain.Record, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.Record{}, err
@@ -434,7 +448,15 @@ func (db *DB) Get(ctx context.Context, id domain.RecordID, asOf domain.Seq) (dom
 	return domain.Record{ID: domain.RecordID(e.id), Seq: domain.Seq(e.seq), Text: e.text}, nil
 }
 
-// Scan returns the records live at asOf, ordered by ID.
+// Scan returns the records live at asOf, ordered by ID, each ID once.
+//
+// asOf is an absolute sequence, as in Get: Scan(0) returns nothing.
+//
+// Scan builds the whole result in memory, and reads every version in every
+// table that could matter to do it, while holding the read lock. On a large
+// store that is slow and uses memory in proportion to the live data, and a
+// flush or merge that finishes meanwhile waits to install its result, which
+// makes appends wait behind it.
 func (db *DB) Scan(ctx context.Context, asOf domain.Seq) ([]domain.Record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
