@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/Quinos2003/engram/internal/core/domain"
@@ -142,6 +144,81 @@ func TestDelete(t *testing.T) {
 	}
 	if got := mustGet(t, s, key("other", 1)); string(got) != "y" {
 		t.Fatal("delete touched another key")
+	}
+}
+
+func TestKeysDoNotCollide(t *testing.T) {
+	s := open(t)
+	keys := []domain.SegmentKey{
+		{ID: "a", Seq: 1, Fingerprint: "f"},
+		{ID: "a", Seq: 2, Fingerprint: "f"},
+		{ID: "a", Seq: 1, Fingerprint: "g"},
+		{ID: "b", Seq: 1, Fingerprint: "f"},
+		{ID: "ab", Seq: 1, Fingerprint: "c"},
+		{ID: "a", Seq: 1, Fingerprint: "bc"},
+		{ID: "", Seq: 1, Fingerprint: "abc"},
+		{ID: "abc", Seq: 1, Fingerprint: ""},
+		{ID: "a", Seq: 1 << 40, Fingerprint: "f"},
+	}
+	for i, k := range keys {
+		mustPut(t, s, k, []byte(fmt.Sprint("blob ", i)))
+	}
+	for i, k := range keys {
+		if got := mustGet(t, s, k); string(got) != fmt.Sprint("blob ", i) {
+			t.Errorf("key %d: got %q", i, got)
+		}
+	}
+	if n := len(files(t, s)); n != len(keys) {
+		t.Errorf("%d files for %d keys", n, len(keys))
+	}
+}
+
+func TestHostileIDs(t *testing.T) {
+	parent := t.TempDir()
+	s, err := Open(filepath.Join(parent, "segments"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{
+		"../x", "../../etc/passwd", "/etc/passwd", "..", ".", "", " ", "\t\n", "a/b", `a\b`, `..\..\x`,
+		"x\x00y", "\x00", "nul\x00/../../z", "CON", "aux.seg", "a.tmp", ".hidden", "-rf", "~", "$HOME", "%2e%2e%2f",
+		"\xff\xfe", "ü/ñ", strings.Repeat("a", 300), strings.Repeat("../", 2000), strings.Repeat("x", 1<<16),
+	}
+	for i, id := range ids {
+		k := domain.SegmentKey{ID: domain.RecordID(id), Seq: 3, Fingerprint: "../fp\x00/" + id}
+		blob := []byte(fmt.Sprint("blob ", i))
+		if err := s.Put(ctx, k, blob); err != nil {
+			t.Fatalf("id %q: %v", id, err)
+		}
+		if got := mustGet(t, s, k); !bytes.Equal(got, blob) {
+			t.Fatalf("id %q: got %q", id, got)
+		}
+	}
+	got := files(t, s)
+	if len(got) != len(ids) {
+		t.Errorf("%d files for %d ids", len(got), len(ids))
+	}
+	for _, f := range got {
+		if !segPath.MatchString(f) {
+			t.Errorf("unexpected file %q", f)
+		}
+	}
+	// Nothing was written next to the store.
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "segments" {
+		t.Errorf("parent directory holds %v", entries)
+	}
+	for _, id := range ids {
+		k := domain.SegmentKey{ID: domain.RecordID(id), Seq: 3, Fingerprint: "../fp\x00/" + id}
+		if err := s.Delete(ctx, k); err != nil {
+			t.Fatalf("delete id %q: %v", id, err)
+		}
+	}
+	if left := files(t, s); len(left) != 0 {
+		t.Errorf("files left after deleting everything: %v", left)
 	}
 }
 
