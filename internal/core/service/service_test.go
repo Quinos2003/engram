@@ -84,6 +84,9 @@ type fakeRT struct {
 	loads   int
 	last    ports.GenerateRequest
 	evict   int // drop everything before this many generates
+	genErr  error
+	gens    int
+	stray   bool // Missing also reports a key nobody asked for
 	badSeg  bool
 }
 
@@ -104,6 +107,9 @@ func (f *fakeRT) Missing(_ context.Context, keys []domain.SegmentKey) ([]domain.
 			out = append(out, k)
 		}
 	}
+	if f.stray {
+		out = append(out, domain.SegmentKey{ID: "stray", Seq: 1})
+	}
 	return out, nil
 }
 func (f *fakeRT) Load(_ context.Context, key domain.SegmentKey, seg domain.Segment) error {
@@ -115,6 +121,10 @@ func (f *fakeRT) Load(_ context.Context, key domain.SegmentKey, seg domain.Segme
 	return nil
 }
 func (f *fakeRT) Generate(_ context.Context, req ports.GenerateRequest) (ports.Generation, error) {
+	f.gens++
+	if f.genErr != nil {
+		return ports.Generation{}, f.genErr
+	}
 	if f.evict > 0 {
 		f.evict--
 		f.held = map[domain.SegmentKey]domain.Segment{}
@@ -363,8 +373,12 @@ func TestInvalidRuntimeFingerprintIsRefused(t *testing.T) {
 	s, rt, _ := newSvc()
 	s.Put(context.Background(), "a", "one")
 	rt.fp.KVHeads = 0
-	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"}); err == nil {
-		t.Fatal("fingerprint with zero heads accepted")
+	_, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"})
+	if err == nil || !strings.Contains(err.Error(), "kv_heads=0") {
+		t.Fatalf("got %v", err)
+	}
+	if len(rt.encodes) != 0 {
+		t.Fatal("the runtime was asked to encode under an invalid fingerprint")
 	}
 }
 
@@ -387,6 +401,8 @@ func TestRecordsTheLogShouldNotReturnNeverReachTheModel(t *testing.T) {
 		"tombstone": {ID: "a", Seq: 1, Text: "secret", Deleted: true},
 		"future":    {ID: "a", Seq: 9, Text: "later"},
 		"wrong id":  {ID: "b", Seq: 1, Text: "other"},
+		"zero seq":  {ID: "a", Seq: 0, Text: "x"},
+		"no text":   {ID: "a", Seq: 1},
 	}
 	for name, rec := range bad {
 		for _, ids := range [][]domain.RecordID{nil, {"a"}} {
@@ -421,5 +437,40 @@ func TestUnknownModeFailsBeforeAnyRead(t *testing.T) {
 	s.log = cl
 	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q", Mode: "nope"}); err == nil || cl.calls != 0 {
 		t.Fatalf("err %v, log calls %d", err, cl.calls)
+	}
+}
+
+func TestOtherGenerateErrorsAreNotRetried(t *testing.T) {
+	s, rt, _ := newSvc()
+	s.Put(context.Background(), "a", "one")
+	rt.genErr = domain.ErrContextSize
+	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"}); !errors.Is(err, domain.ErrContextSize) || rt.gens != 1 {
+		t.Fatalf("err %v after %d generates", err, rt.gens)
+	}
+}
+
+func TestStrayKeyFromRuntimeIsAnError(t *testing.T) {
+	s, rt, _ := newSvc()
+	s.Put(context.Background(), "a", "one")
+	rt.stray = true
+	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"}); err == nil || rt.gens != 0 {
+		t.Fatalf("err %v, generates %d", err, rt.gens)
+	}
+}
+
+type dupLog struct{ *memLog }
+
+func (d dupLog) Scan(ctx context.Context, at domain.Seq) ([]domain.Record, error) {
+	recs, err := d.memLog.Scan(ctx, at)
+	return append(recs, recs...), err
+}
+
+func TestScanReturningAnIDTwiceIsRefused(t *testing.T) {
+	s, _, _ := newSvc()
+	ml := &memLog{}
+	ml.Append(context.Background(), "a", "x", false)
+	s.log = dupLog{ml}
+	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"}); !errors.Is(err, domain.ErrCorrupt) {
+		t.Fatalf("got %v", err)
 	}
 }
