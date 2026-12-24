@@ -77,6 +77,11 @@ func (s *Service) Ask(ctx context.Context, req domain.AskRequest) (domain.Answer
 	if req.Query == "" {
 		return domain.Answer{}, errors.New("engram: query is empty")
 	}
+	switch req.Mode {
+	case domain.ModeText, domain.ModeSegments, "":
+	default:
+		return domain.Answer{}, fmt.Errorf("engram: unknown mode %q", req.Mode)
+	}
 	at, err := s.resolve(ctx, req.AsOf)
 	if err != nil {
 		return domain.Answer{}, err
@@ -94,38 +99,81 @@ func (s *Service) Ask(ctx context.Context, req domain.AskRequest) (domain.Answer
 	for _, r := range recs {
 		ans.Records = append(ans.Records, r.ID)
 	}
-	switch req.Mode {
-	case domain.ModeText:
+	if req.Mode == domain.ModeText {
 		for _, r := range recs {
 			gen.Texts = append(gen.Texts, r.Text)
 		}
-	case domain.ModeSegments, "":
-		fp, err := s.rt.Fingerprint(ctx)
+		out, err := s.rt.Generate(ctx, gen)
 		if err != nil {
 			return domain.Answer{}, err
 		}
-		for _, r := range recs {
-			seg, rebuilt, err := s.segment(ctx, r, fp)
-			if err != nil {
-				return domain.Answer{}, fmt.Errorf("segment for %q at %d: %w", r.ID, r.Seq, err)
-			}
-			if rebuilt {
-				ans.Rebuilt++
-			}
-			gen.Segments = append(gen.Segments, seg)
-		}
-	default:
-		return domain.Answer{}, fmt.Errorf("engram: unknown mode %q", req.Mode)
+		return fill(ans, out), nil
 	}
-	out, err := s.rt.Generate(ctx, gen)
+	fp, err := s.rt.Fingerprint(ctx)
 	if err != nil {
 		return domain.Answer{}, err
 	}
+	if err := fp.Validate(); err != nil {
+		return domain.Answer{}, err
+	}
+	fpKey := fp.Key()
+	byKey := make(map[domain.SegmentKey]domain.Record, len(recs))
+	for _, r := range recs {
+		k := domain.SegmentKey{ID: r.ID, Seq: r.Seq, Fingerprint: fpKey}
+		byKey[k] = r
+		gen.Segments = append(gen.Segments, k)
+	}
+	// The runtime may evict between the load and the generate, so a
+	// not-loaded answer gets one more pass before it is an error.
+	var out ports.Generation
+	for attempt := 0; ; attempt++ {
+		n, err := s.ensure(ctx, gen.Segments, byKey, fp)
+		if err != nil {
+			return domain.Answer{}, err
+		}
+		ans.Rebuilt += n
+		out, err = s.rt.Generate(ctx, gen)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, domain.ErrNotLoaded) || attempt == 1 {
+			return domain.Answer{}, err
+		}
+	}
+	return fill(ans, out), nil
+}
+
+func fill(ans domain.Answer, out ports.Generation) domain.Answer {
 	ans.Text = out.Text
 	ans.ContextTokens = out.ContextTokens
 	ans.FirstToken = time.Duration(out.FirstTokenNS)
 	ans.Total = time.Duration(out.TotalNS)
-	return ans, nil
+	return ans
+}
+
+// ensure makes the runtime hold every named segment. One it lacks is loaded
+// from the store, or built from text when the stored copy is missing,
+// unreadable or from another model. It returns how many it built.
+func (s *Service) ensure(ctx context.Context, keys []domain.SegmentKey, recs map[domain.SegmentKey]domain.Record, fp domain.Fingerprint) (int, error) {
+	missing, err := s.rt.Missing(ctx, keys)
+	if err != nil {
+		return 0, err
+	}
+	built := 0
+	for _, k := range missing {
+		r, ok := recs[k]
+		if !ok {
+			return built, fmt.Errorf("engram: runtime reported an unknown segment %q at %d", k.ID, k.Seq)
+		}
+		rebuilt, err := s.provide(ctx, k, r, fp)
+		if err != nil {
+			return built, fmt.Errorf("segment for %q at %d: %w", r.ID, r.Seq, err)
+		}
+		if rebuilt {
+			built++
+		}
+	}
+	return built, nil
 }
 
 // resolve turns an as-of of zero into the latest sequence and rejects one
@@ -148,7 +196,16 @@ func (s *Service) resolve(ctx context.Context, asOf domain.Seq) (domain.Seq, err
 // fails on one that is not live; without, it returns every live record.
 func (s *Service) pick(ctx context.Context, at domain.Seq, ids []domain.RecordID) ([]domain.Record, error) {
 	if len(ids) == 0 {
-		return s.log.Scan(ctx, at)
+		recs, err := s.log.Scan(ctx, at)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range recs {
+			if err := live(r, r.ID, at); err != nil {
+				return nil, err
+			}
+		}
+		return recs, nil
 	}
 	recs := make([]domain.Record, 0, len(ids))
 	seen := make(map[domain.RecordID]bool, len(ids))
@@ -161,41 +218,49 @@ func (s *Service) pick(ctx context.Context, at domain.Seq, ids []domain.RecordID
 		if err != nil {
 			return nil, fmt.Errorf("record %q: %w", id, err)
 		}
+		if err := live(r, id, at); err != nil {
+			return nil, err
+		}
 		recs = append(recs, r)
 	}
 	return recs, nil
 }
 
-// segment returns the stored segment for a record version, or builds and
-// stores it when it is missing, unreadable or from another model.
-func (s *Service) segment(ctx context.Context, r domain.Record, fp domain.Fingerprint) (domain.Segment, bool, error) {
-	key := domain.SegmentKey{ID: r.ID, Seq: r.Seq, Fingerprint: fp.Key()}
+// live checks a record the log returned before it can reach the model. The
+// log contract already promises this; the check keeps a log bug from putting
+// a deleted or future version in a prompt.
+func live(r domain.Record, id domain.RecordID, at domain.Seq) error {
+	if r.Deleted || r.ID != id || r.Seq == 0 || r.Seq > at || r.Text == "" {
+		return fmt.Errorf("engram: log returned a record that is not live at %d (id %q seq %d deleted %v): %w", at, r.ID, r.Seq, r.Deleted, domain.ErrCorrupt)
+	}
+	return nil
+}
+
+// provide gives the runtime one segment and reports whether it was built.
+func (s *Service) provide(ctx context.Context, key domain.SegmentKey, r domain.Record, fp domain.Fingerprint) (bool, error) {
 	blob, err := s.segs.Get(ctx, key)
 	switch {
 	case err == nil:
 		seg, derr := s.codec.Decode(blob)
 		if derr == nil && seg.Fingerprint == fp && seg.Validate() == nil {
-			return seg, false, nil
+			return false, s.rt.Load(ctx, key, seg)
 		}
 	case !errors.Is(err, domain.ErrNotFound):
-		return domain.Segment{}, false, err
+		return false, err
 	}
-	seg, err := s.rt.Encode(ctx, r.Text)
+	seg, err := s.rt.Encode(ctx, key, r.Text)
 	if err != nil {
-		return domain.Segment{}, false, err
+		return false, err
 	}
 	if seg.Fingerprint != fp {
-		return domain.Segment{}, false, domain.ErrFingerprint
+		return false, domain.ErrFingerprint
 	}
 	if err := seg.Validate(); err != nil {
-		return domain.Segment{}, false, err
+		return false, err
 	}
 	blob, err = s.codec.Encode(seg)
 	if err != nil {
-		return domain.Segment{}, false, err
+		return false, err
 	}
-	if err := s.segs.Put(ctx, key, blob); err != nil {
-		return domain.Segment{}, false, err
-	}
-	return seg, true, nil
+	return true, s.segs.Put(ctx, key, blob)
 }

@@ -79,27 +79,62 @@ func (jsonCodec) Decode(b []byte) (domain.Segment, error) {
 // exactly what reached the model.
 type fakeRT struct {
 	fp      domain.Fingerprint
+	held    map[domain.SegmentKey]domain.Segment
 	encodes []string
+	loads   int
 	last    ports.GenerateRequest
+	evict   int // drop everything before this many generates
+	badSeg  bool
 }
 
 func (f *fakeRT) Fingerprint(context.Context) (domain.Fingerprint, error) { return f.fp, nil }
-func (f *fakeRT) Encode(_ context.Context, text string) (domain.Segment, error) {
+func (f *fakeRT) Encode(_ context.Context, key domain.SegmentKey, text string) (domain.Segment, error) {
 	f.encodes = append(f.encodes, text)
-	return domain.Segment{Fingerprint: f.fp, Tokens: 1, Layers: []domain.LayerKV{{K: []float32{float32(len(text))}, V: []float32{0}}}}, nil
+	seg := domain.Segment{Fingerprint: f.fp, Tokens: 1, Layers: []domain.LayerKV{{K: []float32{float32(len(text))}, V: []float32{0}}}}
+	if f.badSeg {
+		seg.Layers = nil
+	}
+	f.held[key] = seg
+	return seg, nil
+}
+func (f *fakeRT) Missing(_ context.Context, keys []domain.SegmentKey) ([]domain.SegmentKey, error) {
+	var out []domain.SegmentKey
+	for _, k := range keys {
+		if _, ok := f.held[k]; !ok {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+func (f *fakeRT) Load(_ context.Context, key domain.SegmentKey, seg domain.Segment) error {
+	if seg.Fingerprint != f.fp {
+		return domain.ErrFingerprint
+	}
+	f.loads++
+	f.held[key] = seg
+	return nil
 }
 func (f *fakeRT) Generate(_ context.Context, req ports.GenerateRequest) (ports.Generation, error) {
+	if f.evict > 0 {
+		f.evict--
+		f.held = map[domain.SegmentKey]domain.Segment{}
+		return ports.Generation{}, domain.ErrNotLoaded
+	}
 	f.last = req
 	var parts []string
-	for _, s := range req.Segments {
-		parts = append(parts, strings.Repeat("x", int(s.Layers[0].K[0])))
+	for _, k := range req.Segments {
+		seg, ok := f.held[k]
+		if !ok {
+			return ports.Generation{}, domain.ErrNotLoaded
+		}
+		parts = append(parts, strings.Repeat("x", int(seg.Layers[0].K[0])))
 	}
 	parts = append(parts, req.Texts...)
 	return ports.Generation{Text: strings.Join(parts, "|"), ContextTokens: len(parts)}, nil
 }
 
 func newSvc() (*Service, *fakeRT, *memSegs) {
-	rt := &fakeRT{fp: domain.Fingerprint{Model: "a", Layers: 1, KVHeads: 1, HeadDim: 1}}
+	rt := &fakeRT{fp: domain.Fingerprint{Model: "a", DType: "float16", Positions: "rope:1", Layers: 1, KVHeads: 1, HeadDim: 1}, held: map[domain.SegmentKey]domain.Segment{}}
 	segs := &memSegs{m: map[domain.SegmentKey][]byte{}}
 	return New(&memLog{}, segs, jsonCodec{}, rt), rt, segs
 }
@@ -172,12 +207,13 @@ func TestModelChangeRebuildsFromText(t *testing.T) {
 }
 
 func TestCorruptSegmentIsRebuilt(t *testing.T) {
-	s, _, segs := newSvc()
+	s, rt, segs := newSvc()
 	s.Put(context.Background(), "a", "one")
 	ask(t, s, domain.AskRequest{})
 	for k := range segs.m {
 		segs.m[k] = []byte("{")
 	}
+	rt.held = map[domain.SegmentKey]domain.Segment{}
 	if a := ask(t, s, domain.AskRequest{}); a.Rebuilt != 1 || a.Text != "xxx" {
 		t.Fatalf("corrupt segment: rebuilt %d text %q", a.Rebuilt, a.Text)
 	}
@@ -199,8 +235,8 @@ type wrongFP struct {
 	seg domain.Fingerprint
 }
 
-func (w *wrongFP) Encode(ctx context.Context, text string) (domain.Segment, error) {
-	s, err := w.fakeRT.Encode(ctx, text)
+func (w *wrongFP) Encode(ctx context.Context, key domain.SegmentKey, text string) (domain.Segment, error) {
+	s, err := w.fakeRT.Encode(ctx, key, text)
 	s.Fingerprint = w.seg
 	return s, err
 }
@@ -245,5 +281,145 @@ func TestRejectsBadInput(t *testing.T) {
 	}
 	if _, err := s.Ask(ctx, domain.AskRequest{}); err == nil {
 		t.Error("empty query accepted")
+	}
+}
+
+func TestHeldSegmentsSkipTheStore(t *testing.T) {
+	s, rt, segs := newSvc()
+	s.Put(context.Background(), "a", "one")
+	ask(t, s, domain.AskRequest{})
+	segs.m = map[domain.SegmentKey][]byte{}
+	if a := ask(t, s, domain.AskRequest{}); a.Rebuilt != 0 || rt.loads != 0 || len(rt.encodes) != 1 {
+		t.Fatalf("a held segment was fetched again: rebuilt %d loads %d encodes %d", a.Rebuilt, rt.loads, len(rt.encodes))
+	}
+}
+
+func TestEvictedSegmentIsLoadedFromTheStore(t *testing.T) {
+	s, rt, _ := newSvc()
+	s.Put(context.Background(), "a", "one")
+	ask(t, s, domain.AskRequest{})
+	rt.held = map[domain.SegmentKey]domain.Segment{}
+	if a := ask(t, s, domain.AskRequest{}); a.Rebuilt != 0 || rt.loads != 1 || a.Text != "xxx" {
+		t.Fatalf("rebuilt %d loads %d text %q", a.Rebuilt, rt.loads, a.Text)
+	}
+}
+
+func TestEvictionDuringAskIsRetriedOnce(t *testing.T) {
+	s, rt, _ := newSvc()
+	s.Put(context.Background(), "a", "one")
+	rt.evict = 1
+	if a := ask(t, s, domain.AskRequest{}); a.Text != "xxx" {
+		t.Fatalf("got %q", a.Text)
+	}
+	rt.evict = 2
+	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"}); !errors.Is(err, domain.ErrNotLoaded) {
+		t.Fatalf("second eviction: %v", err)
+	}
+}
+
+// A stored blob that decodes to another model's segment, or to the wrong
+// shape, must be rebuilt and never loaded.
+type lyingCodec struct {
+	jsonCodec
+	mut func(*domain.Segment)
+}
+
+func (c lyingCodec) Decode(b []byte) (domain.Segment, error) {
+	s, err := c.jsonCodec.Decode(b)
+	c.mut(&s)
+	return s, err
+}
+
+func TestMislabelledStoredSegmentIsRebuilt(t *testing.T) {
+	muts := map[string]func(*domain.Segment){
+		"fingerprint": func(s *domain.Segment) { s.Fingerprint.Model = "other" },
+		"shape":       func(s *domain.Segment) { s.Layers[0].K = nil },
+	}
+	for name, mut := range muts {
+		s, rt, _ := newSvc()
+		s.Put(context.Background(), "a", "one")
+		ask(t, s, domain.AskRequest{})
+		rt.held = map[domain.SegmentKey]domain.Segment{}
+		s.codec = lyingCodec{mut: mut}
+		if a := ask(t, s, domain.AskRequest{}); a.Rebuilt != 1 || rt.loads != 0 {
+			t.Errorf("%s: rebuilt %d loads %d", name, a.Rebuilt, rt.loads)
+		}
+	}
+}
+
+func TestMalformedSegmentFromRuntimeIsNotStored(t *testing.T) {
+	s, rt, segs := newSvc()
+	s.Put(context.Background(), "a", "one")
+	rt.badSeg = true
+	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"}); err == nil {
+		t.Fatal("malformed segment accepted")
+	}
+	if len(segs.m) != 0 {
+		t.Fatal("malformed segment was stored")
+	}
+}
+
+func TestInvalidRuntimeFingerprintIsRefused(t *testing.T) {
+	s, rt, _ := newSvc()
+	s.Put(context.Background(), "a", "one")
+	rt.fp.KVHeads = 0
+	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"}); err == nil {
+		t.Fatal("fingerprint with zero heads accepted")
+	}
+}
+
+// badLog breaks the log contract so the service's own check is what stops a
+// tombstone or a future version.
+type badLog struct {
+	*memLog
+	rec domain.Record
+}
+
+func (b badLog) Get(context.Context, domain.RecordID, domain.Seq) (domain.Record, error) {
+	return b.rec, nil
+}
+func (b badLog) Scan(context.Context, domain.Seq) ([]domain.Record, error) {
+	return []domain.Record{b.rec}, nil
+}
+
+func TestRecordsTheLogShouldNotReturnNeverReachTheModel(t *testing.T) {
+	bad := map[string]domain.Record{
+		"tombstone": {ID: "a", Seq: 1, Text: "secret", Deleted: true},
+		"future":    {ID: "a", Seq: 9, Text: "later"},
+		"wrong id":  {ID: "b", Seq: 1, Text: "other"},
+	}
+	for name, rec := range bad {
+		for _, ids := range [][]domain.RecordID{nil, {"a"}} {
+			s, rt, _ := newSvc()
+			ml := &memLog{}
+			ml.Append(context.Background(), "a", "x", false)
+			s.log = badLog{memLog: ml, rec: rec}
+			_, err := s.Ask(context.Background(), domain.AskRequest{Query: "q", IDs: ids})
+			if name == "wrong id" && ids == nil {
+				continue // a scan has no asked-for id to compare with
+			}
+			if !errors.Is(err, domain.ErrCorrupt) || len(rt.encodes) != 0 {
+				t.Errorf("%s ids=%v: err %v, encodes %d", name, ids, err, len(rt.encodes))
+			}
+		}
+	}
+}
+
+type countLog struct {
+	*memLog
+	calls int
+}
+
+func (c *countLog) LastSeq(ctx context.Context) (domain.Seq, error) {
+	c.calls++
+	return c.memLog.LastSeq(ctx)
+}
+
+func TestUnknownModeFailsBeforeAnyRead(t *testing.T) {
+	s, _, _ := newSvc()
+	cl := &countLog{memLog: &memLog{}}
+	s.log = cl
+	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q", Mode: "nope"}); err == nil || cl.calls != 0 {
+		t.Fatalf("err %v, log calls %d", err, cl.calls)
 	}
 }
