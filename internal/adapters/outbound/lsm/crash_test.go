@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Quinos2003/engram/internal/core/domain"
@@ -89,8 +90,9 @@ func (c *crashState) workload(db *DB, fsys *faultFS, writes int) {
 	}
 }
 
-// verify reopens the directory on the real filesystem and checks the rule
-// above. It then writes more, reopens again and checks again, to show the
+// verify reopens the directory on the real filesystem (with fsync turned
+// off, which only saves time: nothing crashes from here on) and checks the
+// rule above. It then writes more, reopens again and checks again, to show the
 // recovered store is a working store.
 //
 // strict says the default open must succeed. It is false only for the
@@ -99,10 +101,10 @@ func (c *crashState) workload(db *DB, fsys *faultFS, writes int) {
 // succeed, report what it cut, and still hold every acknowledged write.
 func (c *crashState) verify(t *testing.T, dir string, strict bool) {
 	t.Helper()
-	db, err := Open(dir, crashOptions(nil))
+	db, err := Open(dir, crashOptions(noSyncFS{}))
 	if err != nil && !strict && errors.Is(err, domain.ErrCorrupt) {
 		c.refused++
-		opts := crashOptions(nil)
+		opts := crashOptions(noSyncFS{})
 		opts.RecoverTornTail = true
 		if db, err = Open(dir, opts); err == nil {
 			rep := db.TailRecovery()
@@ -134,7 +136,7 @@ func (c *crashState) verify(t *testing.T, dir string, strict bool) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if db, err = Open(dir, crashOptions(nil)); err != nil {
+	if db, err = Open(dir, crashOptions(noSyncFS{})); err != nil {
 		t.Fatalf("second open after crash: %v", err)
 	}
 	checkAll(t, db, c.ref, 5)
@@ -186,8 +188,11 @@ func TestCrashAtEveryOperation(t *testing.T) {
 	if testing.Short() {
 		stride = 7
 	}
-	died := map[string]int{}
-	for at := 0; at < total; at += stride {
+	var (
+		diedMu sync.Mutex
+		died   = map[string]int{}
+	)
+	crashAt := func(t *testing.T, at int) {
 		dir := t.TempDir()
 		fsys := newFaultFS(int64(at))
 		fsys.crashAt = at
@@ -201,11 +206,13 @@ func TestCrashAtEveryOperation(t *testing.T) {
 			t.Fatalf("operation %d of %d was never reached", at, total)
 		}
 		op := fsys.trace[len(fsys.trace)-1]
+		diedMu.Lock()
 		died[op.String()[:strings.IndexByte(op.String(), ' ')]+" "+filepath.Ext(strings.TrimSuffix(op.path, tmpSuffix))]++
+		diedMu.Unlock()
 		model := at % numModels
 		fsys.powerLoss(t, model)
 
-		if at%2 == 1 {
+		if at%7 < 3 {
 			// Die again while recovering, then lose power again.
 			again := newFaultFS(int64(at) + 1000)
 			again.crashAt = again.rng.Intn(10)
@@ -214,19 +221,27 @@ func TestCrashAtEveryOperation(t *testing.T) {
 			}
 			again.powerLoss(t, loseRandom)
 		}
-		func() {
-			defer func() {
-				if t.Failed() {
-					t.Logf("crash at operation %d (%v), model %s, %d writes acknowledged, in flight: %v",
-						at, op, modelName(model), len(c.ref.recs), c.inFlight != nil)
-				}
-			}()
-			c.verify(t, dir, strictModel(model))
+		defer func() {
+			if t.Failed() {
+				t.Logf("crash at operation %d (%v), model %s, %d writes acknowledged, in flight: %v",
+					at, op, modelName(model), len(c.ref.recs), c.inFlight != nil)
+			}
 		}()
-		if t.Failed() {
-			return
-		}
+		c.verify(t, dir, strictModel(model))
 	}
+	// The runs are independent, so they are spread over a few parallel
+	// subtests. The group finishes before the checks below.
+	const shards = 6
+	t.Run("sweep", func(t *testing.T) {
+		for shard := 0; shard < shards; shard++ {
+			t.Run(fmt.Sprintf("shard%d", shard), func(t *testing.T) {
+				t.Parallel()
+				for at := shard * stride; at < total; at += shards * stride {
+					crashAt(t, at)
+				}
+			})
+		}
+	})
 	if !testing.Short() {
 		// The sweep is only worth something if it reached every kind of step.
 		for _, want := range []string{"write .wal", "sync .wal", "create .sst", "write .sst", "sync .sst", "rename .sst",
@@ -469,6 +484,7 @@ func TestCrashAtEveryStepOfFlushAndMerge(t *testing.T) {
 	}
 	for name, step := range steps {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			for model := keepAll; model < numModels; model++ {
 				for k := 0; ; k++ {
 					dir := t.TempDir()
