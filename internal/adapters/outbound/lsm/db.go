@@ -326,6 +326,12 @@ func (db *DB) Append(ctx context.Context, id domain.RecordID, text string, delet
 	db.mem.put(e)
 	db.lastSeq = e.seq
 	db.mu.Unlock()
+	// The write is durable and visible, so it is acknowledged whatever
+	// happens next. If the flush fails, the store stops taking writes and
+	// the next Append reports why.
+	if db.mem.bytes >= db.opts.MemtableBytes {
+		db.flushLocked()
+	}
 	return domain.Seq(e.seq), nil
 }
 
