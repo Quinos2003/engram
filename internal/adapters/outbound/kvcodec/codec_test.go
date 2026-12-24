@@ -117,6 +117,112 @@ func TestF16SaturatesAndKeepsNonFinite(t *testing.T) {
 	}
 }
 
+func TestQ8KeepsNonFiniteAndOutliers(t *testing.T) {
+	seg := synth(rand.New(rand.NewPCG(9, 10)), testFP(2, 2, 4), 64, synthOpts{})
+	T, D := 64, 4
+	at := func(ten []float32, h, tok, d int) *float32 { return &ten[(h*T+tok)*D+d] }
+	nan := math.Float32frombits(0x7fc12345)
+	*at(seg.Layers[0].K, 0, 3, 1) = nan
+	*at(seg.Layers[0].K, 1, 63, 3) = float32(math.Inf(1))
+	*at(seg.Layers[1].V, 1, 0, 0) = float32(math.Inf(-1))
+	*at(seg.Layers[1].V, 0, 40, 2) = 1e6 // far outside its channel
+	for tok := 0; tok < T; tok++ {
+		*at(seg.Layers[1].K, 1, tok, 2) = nan // a channel with no finite value
+		*at(seg.Layers[0].V, 0, tok, 0) = 4.5 // a constant channel
+	}
+	blob, err := Q8().Encode(seg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Q8().Decode(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name      string
+		got, want float32
+	}{
+		{"NaN", *at(got.Layers[0].K, 0, 3, 1), nan},
+		{"+Inf", *at(got.Layers[0].K, 1, 63, 3), float32(math.Inf(1))},
+		{"-Inf", *at(got.Layers[1].V, 1, 0, 0), float32(math.Inf(-1))},
+		{"outlier", *at(got.Layers[1].V, 0, 40, 2), 1e6},
+		{"all-NaN channel", *at(got.Layers[1].K, 1, 17, 2), nan},
+		{"constant channel", *at(got.Layers[0].V, 0, 9, 0), 4.5},
+	} {
+		if math.Float32bits(c.got) != math.Float32bits(c.want) {
+			t.Errorf("%s: got %g (%#08x), want %g", c.name, c.got, math.Float32bits(c.got), c.want)
+		}
+	}
+	// The outlier must not have widened its channel: the rest of that
+	// channel is still within half a step of a range without it.
+	checkQ8Bound(t, seg, got)
+}
+
+// checkQ8Bound checks every finite value against the bound Q8 promises: half
+// a step of its channel, where the step is at most the channel's finite range
+// over 255, widened by rounding the low bound and the step to halves.
+func checkQ8Bound(t *testing.T, want, got domain.Segment) {
+	t.Helper()
+	H, D, T := want.Fingerprint.KVHeads, want.Fingerprint.HeadDim, want.Tokens
+	for i := range want.Layers {
+		for _, p := range [][2][]float32{{want.Layers[i].K, got.Layers[i].K}, {want.Layers[i].V, got.Layers[i].V}} {
+			for h := 0; h < H; h++ {
+				for d := 0; d < D; d++ {
+					lo, hi := math.Inf(1), math.Inf(-1)
+					for tok := 0; tok < T; tok++ {
+						if v := float64(p[0][(h*T+tok)*D+d]); !math.IsNaN(v) && !math.IsInf(v, 0) {
+							lo, hi = math.Min(lo, v), math.Max(hi, v)
+						}
+					}
+					for tok := 0; tok < T; tok++ {
+						x, y := float64(p[0][(h*T+tok)*D+d]), float64(p[1][(h*T+tok)*D+d])
+						if math.IsNaN(x) || math.IsInf(x, 0) {
+							continue
+						}
+						// The low bound moves down by at most one half ulp, the
+						// step up by at most one, and the result is rounded
+						// to float32.
+						bound := (hi-lo+math.Abs(lo)*0x1p-10+0x1p-24)/510*(1+0x1p-10) + 0x1p-24 + math.Abs(x)*1e-6
+						if e := math.Abs(x - y); e > bound {
+							t.Fatalf("layer %d head %d dim %d token %d: error %g over bound %g (range %g)", i, h, d, tok, e, bound, hi-lo)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestPickRange(t *testing.T) {
+	body := make([]float32, 0, 100)
+	for i := 0; i < 96; i++ {
+		body = append(body, float32(i)/95) // 0..1
+	}
+	cases := []struct {
+		name   string
+		in     []float32
+		lo, hi float32
+	}{
+		{"empty", nil, 0, 0},
+		{"one value", []float32{3}, 3, 3},
+		{"no outliers", body, 0, 1},
+		{"one high outlier", append(append([]float32{}, body...), 50), 0, 1},
+		{"one low outlier", append([]float32{-50}, body...), 0, 1},
+		{"one each side", append(append([]float32{-50}, body...), 80), 0, 1},
+		{"too few values to escape", []float32{0, 1, 2, 3, 1000}, 0, 1000},
+		{"mild tail is kept", append(append([]float32{}, body...), 1.3), 0, 1.3},
+		{"two values", []float32{1, 2}, 1, 2},
+		{"short channel, far outlier", []float32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1000}, 0, 11},
+		{"short channel, near outlier", []float32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 40}, 0, 40},
+		{"all equal but one", []float32{2, 2, 2, 2, 2, 2, 2, 9}, 2, 2},
+	}
+	for _, c := range cases {
+		if lo, hi := pickRange(c.in); lo != c.lo || hi != c.hi {
+			t.Errorf("%s: got [%g, %g], want [%g, %g]", c.name, lo, hi, c.lo, c.hi)
+		}
+	}
+}
+
 func TestDecodedLayersDoNotOverlap(t *testing.T) {
 	seg := synth(rand.New(rand.NewPCG(17, 18)), testFP(2, 1, 2), 2, synthOpts{})
 	blob, _ := F32().Encode(seg)
