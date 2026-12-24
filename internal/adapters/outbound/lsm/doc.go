@@ -27,6 +27,7 @@
 //	NNNNNN.wal  the one live write-ahead log
 //	NNNNNN.sst  immutable sorted tables
 //	*.tmp       a file being written; removed on open
+//	*.wal.torn  bytes cut off a WAL under RecoverTornTail; never read or removed
 //
 // The byte layouts are described next to the code that writes them: wal.go,
 // sstable.go and manifest.go. Every byte of every file is covered by a
