@@ -1,0 +1,9 @@
+.env
+/bin/
+/data/
+*.sst
+*.wal
+__pycache__/
+.venv/
+/bench/results/tmp/
+.DS_Store
