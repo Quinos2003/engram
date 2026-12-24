@@ -53,6 +53,10 @@ func newCodec(name string, p packer, opts []Option) *Codec {
 }
 
 // Name is written into every blob. Decode refuses a blob with another name.
+//
+// The name is not part of domain.SegmentKey, so a segment store holds one
+// blob per record version and model whatever codec wrote it. Use one codec
+// per store directory.
 func (c *Codec) Name() string { return c.name }
 
 // Encode returns the blob for a segment. It fails if the segment is not

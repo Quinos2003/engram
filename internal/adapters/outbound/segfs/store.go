@@ -19,6 +19,13 @@
 // The root also holds a file named LOCK. A store keeps an exclusive flock on
 // it from Open to Close, so one directory has one store at a time.
 //
+// A segment key names a record version and a model. It does not name the
+// codec that wrote the blob, so one directory must be used with one codec.
+// Blobs left by another codec are not lost data: the codec refuses them and
+// the segment is rebuilt and overwritten, but every such read pays for a
+// rebuild, and two services with different codecs on one directory would
+// keep overwriting each other.
+//
 // The key is stored in the file so a read can tell it got the file it asked
 // for. A file that is damaged or holds another key is reported as missing, so
 // the caller rebuilds the segment and overwrites it.
