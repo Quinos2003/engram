@@ -3,7 +3,7 @@ package domain
 import "testing"
 
 func fp() Fingerprint {
-	return Fingerprint{Model: "m", Revision: "r", Tokenizer: "t", Prefix: "p", Layers: 2, KVHeads: 2, HeadDim: 4}
+	return Fingerprint{Model: "m", Revision: "r", Tokenizer: "t", Prefix: "p", DType: "float16", Positions: "rope:1000000", Layers: 2, KVHeads: 2, HeadDim: 4}
 }
 
 func TestFingerprintKeyChangesWithEveryField(t *testing.T) {
@@ -13,6 +13,8 @@ func TestFingerprintKeyChangesWithEveryField(t *testing.T) {
 		func(f *Fingerprint) { f.Revision = "r2" },
 		func(f *Fingerprint) { f.Tokenizer = "t2" },
 		func(f *Fingerprint) { f.Prefix = "p2" },
+		func(f *Fingerprint) { f.DType = "float32" },
+		func(f *Fingerprint) { f.Positions = "rope:10000" },
 		func(f *Fingerprint) { f.Layers = 3 },
 		func(f *Fingerprint) { f.KVHeads = 3 },
 		func(f *Fingerprint) { f.HeadDim = 5 },
@@ -58,5 +60,35 @@ func TestSegmentValidate(t *testing.T) {
 	empty.Tokens = 0
 	if empty.Validate() == nil {
 		t.Error("zero tokens accepted")
+	}
+}
+
+func TestFingerprintValidate(t *testing.T) {
+	if err := fp().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	bad := []func(*Fingerprint){
+		func(f *Fingerprint) { f.Model = "" },
+		func(f *Fingerprint) { f.DType = "" },
+		func(f *Fingerprint) { f.Positions = "" },
+		func(f *Fingerprint) { f.Layers = 0 },
+		func(f *Fingerprint) { f.KVHeads = 0 },
+		func(f *Fingerprint) { f.HeadDim = -1 },
+	}
+	for i, m := range bad {
+		f := fp()
+		m(&f)
+		if f.Validate() == nil {
+			t.Errorf("bad fingerprint %d accepted", i)
+		}
+	}
+}
+
+func TestSegmentWithZeroHeadsIsRejected(t *testing.T) {
+	f := fp()
+	f.KVHeads = 0
+	s := Segment{Fingerprint: f, Tokens: 3, Layers: []LayerKV{{}, {}}}
+	if s.Validate() == nil {
+		t.Fatal("empty tensors passed because the fingerprint had zero heads")
 	}
 }

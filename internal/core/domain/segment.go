@@ -13,6 +13,9 @@ type LayerKV struct {
 // the shared prefix. BasePos is the position of its first token when it was
 // encoded. The runtime moves a segment to a new position at read time, so a
 // segment never depends on which other records sit next to it.
+//
+// Values are float32 in memory whatever the model ran in. The codec chooses
+// the stored width, and Fingerprint.DType records what the model used.
 type Segment struct {
 	Fingerprint Fingerprint
 	Tokens      int
@@ -23,6 +26,9 @@ type Segment struct {
 // Validate checks the tensor sizes against the fingerprint.
 func (s Segment) Validate() error {
 	f := s.Fingerprint
+	if err := f.Validate(); err != nil {
+		return err
+	}
 	if s.Tokens <= 0 {
 		return fmt.Errorf("engram: segment has %d tokens", s.Tokens)
 	}
