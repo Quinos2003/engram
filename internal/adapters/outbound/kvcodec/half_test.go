@@ -162,3 +162,44 @@ func TestToHalfSat(t *testing.T) {
 		t.Errorf("NaN became %#04x", h)
 	}
 }
+
+func TestHalfDownAndUp(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 4))
+	for i := 0; i < 1_000_000; i++ {
+		f := float32((rng.Float64()*2 - 1) * math.Pow(2, float64(rng.IntN(42)-26)))
+		if i < 4 {
+			f = []float32{0, halfLimit, -halfLimit, -1e-30}[i]
+		}
+		d := fromHalf(halfDown(f))
+		if d > f {
+			t.Fatalf("halfDown(%g) = %g", f, d)
+		}
+		// The next half up from d must be above f, or d is not the largest.
+		if next := nextHalfUp(d); next <= f {
+			t.Fatalf("halfDown(%g) = %g, but %g also fits", f, d, next)
+		}
+		x := math.Abs(float64(f)) * (1 + rng.Float64()*1e-9)
+		if x > halfLimit {
+			x = halfLimit
+		}
+		u := float64(fromHalf(halfUp64(x)))
+		if u < x {
+			t.Fatalf("halfUp64(%g) = %g", x, u)
+		}
+		if u > 0 && float64(-nextHalfUp(float32(-u))) >= x {
+			t.Fatalf("halfUp64(%g) = %g is not the smallest", x, u)
+		}
+	}
+}
+
+// nextHalfUp returns the next half above the half-valued f.
+func nextHalfUp(f float32) float32 {
+	h := toHalf(f)
+	switch {
+	case h == 0x8000:
+		return fromHalf(1)
+	case h&0x8000 != 0:
+		return fromHalf(h - 1)
+	}
+	return fromHalf(h + 1)
+}
