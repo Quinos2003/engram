@@ -75,6 +75,48 @@ func TestF32IsBitExact(t *testing.T) {
 	}
 }
 
+func TestF16IsBitExactOnHalfInput(t *testing.T) {
+	fp := testFP(2, 2, 16)
+	o := realistic
+	o.half = true
+	seg := synth(rand.New(rand.NewPCG(5, 6)), fp, 33, o)
+	// Every kind of half: zeros, subnormals, infinities, NaNs with payloads.
+	for j, h := range []uint16{0, 0x8000, 1, 0x8001, 0x03ff, 0x0400, 0x7bff, 0xfbff, 0x7c00, 0xfc00, 0x7e00, 0xfe00, 0x7c01, 0x7fff, 0xfd55} {
+		seg.Layers[1].V[j] = fromHalf(h)
+	}
+	blob, err := F16().Encode(seg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := F16().Decode(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameBits(t, got, seg)
+}
+
+func TestF16SaturatesAndKeepsNonFinite(t *testing.T) {
+	seg := synth(rand.New(rand.NewPCG(7, 8)), testFP(1, 1, 4), 2, synthOpts{})
+	k := seg.Layers[0].K
+	k[0], k[1], k[2], k[3] = 1e30, -70000, float32(math.Inf(1)), float32(math.NaN())
+	k[4], k[5] = float32(math.Inf(-1)), 1e-30
+	blob, err := F16().Encode(seg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := F16().Decode(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := got.Layers[0].K
+	if g[0] != 65504 || g[1] != -65504 {
+		t.Errorf("out-of-range values became %g and %g, want 65504 and -65504", g[0], g[1])
+	}
+	if !math.IsInf(float64(g[2]), 1) || !math.IsInf(float64(g[4]), -1) || g[3] == g[3] || g[5] != 0 {
+		t.Errorf("got %v", g[:6])
+	}
+}
+
 func TestDecodedLayersDoNotOverlap(t *testing.T) {
 	seg := synth(rand.New(rand.NewPCG(17, 18)), testFP(2, 1, 2), 2, synthOpts{})
 	blob, _ := F32().Encode(seg)
