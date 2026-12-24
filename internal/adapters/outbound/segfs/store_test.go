@@ -301,6 +301,48 @@ func TestDamagedFileIsDetected(t *testing.T) {
 	}
 }
 
+func TestOpenRemovesOrphanTempFiles(t *testing.T) {
+	s := open(t)
+	k := key("doc", 1)
+	mustPut(t, s, k, []byte("kept"))
+	dir, file := s.path(k)
+	orphans := []string{
+		filepath.Join(dir, filepath.Base(file)+".123456.tmp"),
+		filepath.Join(dir, "whatever.tmp"),
+	}
+	other := filepath.Join(s.root, "ff")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orphans = append(orphans, filepath.Join(other, "half-written.tmp"))
+	for _, o := range orphans {
+		if err := os.WriteFile(o, []byte("partial"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Files that are not ours stay.
+	stranger := filepath.Join(s.root, "notes.tmp")
+	if err := os.WriteFile(stranger, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := Open(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range orphans {
+		if _, err := os.Stat(o); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s survived: %v", filepath.Base(o), err)
+		}
+	}
+	if _, err := os.Stat(stranger); err != nil {
+		t.Errorf("file outside the shard directories was removed: %v", err)
+	}
+	if got := mustGet(t, again, k); string(got) != "kept" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestCancelledContext(t *testing.T) {
 	s := open(t)
 	k := key("doc", 1)
