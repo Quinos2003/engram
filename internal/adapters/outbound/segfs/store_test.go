@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Quinos2003/engram/internal/core/domain"
@@ -219,6 +220,61 @@ func TestHostileIDs(t *testing.T) {
 	}
 	if left := files(t, s); len(left) != 0 {
 		t.Errorf("files left after deleting everything: %v", left)
+	}
+}
+
+func TestConcurrentPutsOfOneKey(t *testing.T) {
+	s := open(t)
+	k := key("contended", 1)
+	const writers, rounds = 8, 6
+	blobs := make([][]byte, writers)
+	for i := range blobs {
+		blobs[i] = bytes.Repeat([]byte{byte('a' + i)}, 5000+i)
+	}
+	valid := func(got []byte) bool {
+		for _, b := range blobs {
+			if bytes.Equal(got, b) {
+				return true
+			}
+		}
+		return false
+	}
+	mustPut(t, s, k, blobs[0])
+
+	var wg sync.WaitGroup
+	errs := make(chan error, writers*rounds*2)
+	for i := 0; i < writers; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for r := 0; r < rounds; r++ {
+				if err := s.Put(ctx, k, blobs[i]); err != nil {
+					errs <- err
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for r := 0; r < rounds*4; r++ {
+				got, err := s.Get(ctx, k)
+				if err != nil {
+					errs <- err
+				} else if !valid(got) {
+					errs <- fmt.Errorf("read a blob nobody wrote, %d bytes", len(got))
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if got := mustGet(t, s, k); !valid(got) {
+		t.Error("final blob is not one that was written")
+	}
+	if got := files(t, s); len(got) != 1 || !segPath.MatchString(got[0]) {
+		t.Errorf("files after concurrent puts: %v", got)
 	}
 }
 
