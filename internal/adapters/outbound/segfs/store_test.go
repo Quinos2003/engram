@@ -222,6 +222,85 @@ func TestHostileIDs(t *testing.T) {
 	}
 }
 
+func TestWrongKeyFileIsDetected(t *testing.T) {
+	s := open(t)
+	a, b := key("a", 1), key("b", 1)
+	mustPut(t, s, a, []byte("blob of a"))
+	_, fileA := s.path(a)
+	dirB, fileB := s.path(b)
+	data, err := os.ReadFile(fileA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Get(ctx, b)
+	if !errors.Is(err, domain.ErrNotFound) || !errors.Is(err, domain.ErrCorrupt) {
+		t.Fatalf("a file holding another key: %v", err)
+	}
+	// The same record under another sequence or model is also another key.
+	for _, k := range []domain.SegmentKey{key("a", 2), {ID: "a", Seq: 1, Fingerprint: "fp-b"}} {
+		_, file := s.path(k)
+		os.MkdirAll(filepath.Dir(file), 0o755)
+		if err := os.WriteFile(file, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Get(ctx, k); !errors.Is(err, domain.ErrNotFound) || !errors.Is(err, domain.ErrCorrupt) {
+			t.Fatalf("key %+v: %v", k, err)
+		}
+	}
+	// A put repairs it, a delete removes it.
+	mustPut(t, s, b, []byte("blob of b"))
+	if got := mustGet(t, s, b); string(got) != "blob of b" {
+		t.Fatalf("got %q", got)
+	}
+	if err := s.Delete(ctx, key("a", 2)); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, a); string(got) != "blob of a" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestDamagedFileIsDetected(t *testing.T) {
+	s := open(t)
+	k := key("doc", 1)
+	mustPut(t, s, k, []byte("a blob that will be damaged"))
+	_, file := s.path(k)
+	good, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(what string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(file, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Get(ctx, k); !errors.Is(err, domain.ErrNotFound) || !errors.Is(err, domain.ErrCorrupt) {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	for n := 0; n < len(good); n++ {
+		check(fmt.Sprintf("cut to %d bytes", n), good[:n])
+	}
+	for i := 0; i < len(good)*8; i++ {
+		bad := bytes.Clone(good)
+		bad[i/8] ^= 1 << (i % 8)
+		check(fmt.Sprintf("bit %d flipped", i), bad)
+	}
+	check("extra byte", append(bytes.Clone(good), 0))
+	if err := os.WriteFile(file, good, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, k); string(got) != "a blob that will be damaged" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestCancelledContext(t *testing.T) {
 	s := open(t)
 	k := key("doc", 1)
