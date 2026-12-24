@@ -219,6 +219,46 @@ func TestDecodeRefusesInvalidFingerprint(t *testing.T) {
 	}
 }
 
+func TestDamagedQ8Body(t *testing.T) {
+	seg := smallSegment()
+	seg.Layers[0].K[0] = 1e9 // one escape in the first tensor
+	c := Q8()
+	good := mustEncode(t, c, seg)
+	f := locate("q8", seg.Fingerprint)
+	channels, n := 2*3, 2*4*3
+	escapes := f.body + rangeLen*channels + n // escape count of the first tensor
+	if good[escapes] != 1 || good[escapes+1] != 0 {
+		t.Fatalf("expected one escape at index 0, found count %d index %d", good[escapes], good[escapes+1])
+	}
+	resize := func(b []byte) []byte {
+		binary.LittleEndian.PutUint64(b[f.bodyLen:], uint64(len(b)-trailerLen-f.body))
+		return reseal(b)
+	}
+	cases := map[string]func(b []byte) []byte{
+		"count over the tensor size": func(b []byte) []byte { b[escapes] = byte(n + 1); return b },
+		"count over what follows":    func(b []byte) []byte { b[escapes] = 2; return b },
+		"index past the tensor":      func(b []byte) []byte { b[escapes+1] = byte(n); return b },
+		"unterminated count": func(b []byte) []byte {
+			return append(b[:escapes], 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0, 0, 0, 0)
+		},
+		"count dropped": func(b []byte) []byte { b[escapes] = 0; return b },
+		"body ends after the ranges": func(b []byte) []byte {
+			return append(b[:f.body+rangeLen*channels], 0, 0, 0, 0)
+		},
+	}
+	for name, damage := range cases {
+		if _, err := c.Decode(resize(damage(bytes.Clone(good)))); !errors.Is(err, domain.ErrCorrupt) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// The last escape index of a tensor is still valid.
+	last := bytes.Clone(good)
+	last[escapes+1] = byte(n - 1)
+	if _, err := c.Decode(resize(last)); err != nil {
+		t.Errorf("escape at the last index: %v", err)
+	}
+}
+
 func TestDecodeGarbage(t *testing.T) {
 	rng := rand.New(rand.NewPCG(23, 24))
 	for _, c := range codecs() {
