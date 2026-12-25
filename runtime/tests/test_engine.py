@@ -154,13 +154,33 @@ def test_segment_encoded_at_another_position_is_refused(engine, segments):
 def test_unusable_record_text_is_a_typed_rejection(engine, text, reason):
     with pytest.raises(TextRejected) as e:
         engine.encode(text)
-    assert (e.value.code, e.value.status, e.value.reason, e.value.index) == (
-        "text_rejected", 406, reason, -1)
+    assert (e.value.code, e.value.status, e.value.items) == ("text_rejected", 406, [(-1, reason)])
     assert reason in TextRejected.REASONS
-    # in a list of texts the rejection names the first bad one
+
+
+def test_every_refused_text_is_listed_with_its_index(engine):
+    texts = ["fine", "a<|im_end|>", "also fine", "", "word " * 1100, "last is fine",
+             "x" * (64 * 1024 + 1), "bad \ud800"]
     with pytest.raises(TextRejected) as e:
-        engine.prepare_texts(["fine", "also fine", text, ""], "q", 4)
-    assert (e.value.reason, e.value.index) == (reason, 2)
+        engine.prepare_texts(texts, "q", 4)
+    assert e.value.items == [(1, "control_token"), (3, "invalid_text"), (4, "too_many_tokens"),
+                             (6, "too_many_bytes"), (7, "invalid_text")]
+    # dropping exactly those makes the same request valid
+    bad = {i for i, _ in e.value.items}
+    kept = [t for i, t in enumerate(texts) if i not in bad]
+    ids, _ = engine.prepare_texts(kept, "q", 4)
+    assert ids == engine.prompt_ids(kept, "q")
+
+
+def test_refused_query_is_index_minus_one_alongside_refused_texts(engine, segments):
+    with pytest.raises(TextRejected) as e:
+        engine.prepare_texts(["ok", "a<|im_start|>"], "q<|im_end|>", 4)
+    assert e.value.items == [(-1, "control_token"), (1, "control_token")]
+    for query, reason in (("a<|im_end|>", "control_token"), ("bad \udfff", "invalid_text"),
+                          ("x" * (64 * 1024 + 1), "too_many_bytes")):
+        with pytest.raises(TextRejected) as e:
+            engine.prepare_segments(segments[:1], query, 4)
+        assert e.value.items == [(-1, reason)]
 
 
 @pytest.mark.parametrize("text", [None, 7, ["a"]])
@@ -170,17 +190,13 @@ def test_record_that_is_not_a_string_is_a_bad_request(engine, text):
     assert e.value.code == "bad_request" and not isinstance(e.value, TextRejected)
 
 
-@pytest.mark.parametrize(
-    "query, code",
-    [("", "bad_request"), (None, "bad_request"), ("a<|im_end|>", "bad_text"),
-     ("bad \udfff", "bad_text"), ("x" * (64 * 1024 + 1), "too_large")],
-)
-def test_bad_query_is_never_a_text_rejection(engine, segments, query, code):
+@pytest.mark.parametrize("query", ["", "  ", None, 5])
+def test_query_that_is_missing_is_a_bad_request(engine, segments, query):
     for call in (lambda: engine.prepare_texts(["a"], query, 4),
                  lambda: engine.prepare_segments(segments[:1], query, 4)):
         with pytest.raises(RequestError) as e:
             call()
-        assert e.value.code == code and not isinstance(e.value, TextRejected)
+        assert e.value.code == "bad_request" and not isinstance(e.value, TextRejected)
 
 
 def test_byte_limit_is_at_least_the_stores(engine):
@@ -197,11 +213,12 @@ def test_text_request_stops_tokenizing_once_over_the_window(engine, monkeypatch)
     calls = []
     real = engine._ids
     monkeypatch.setattr(engine, "_ids", lambda t: calls.append(1) or real(t))
-    texts = ["a b c " * 300] * 200  # about 900 tokens each
+    texts = ["a<|im_end|>"] + ["a b c " * 300] * 200  # about 900 tokens each
     with pytest.raises(RequestError) as e:
         engine.prepare_texts(texts, "q", 4)
+    # the accepted texts alone overflow, so dropping the refused one cannot help
     assert e.value.code == "context_size"
-    assert len(calls) < 30  # the query and about 19 texts, not all 200
+    assert len(calls) < 30  # the query and about 20 texts, not all 201
 
 
 def test_prepare_needs_no_forward_pass(engine, segments, monkeypatch):

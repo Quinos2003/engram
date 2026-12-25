@@ -47,15 +47,24 @@ class RequestError(Exception):
 
 
 class TextRejected(RequestError):
-    """A record's text cannot be used. `index` is its place in a list of
-    texts, or -1 for a single record. The caller skips the record."""
+    """Text that cannot be used. `items` is a list of (index, reason): the
+    index is the text's place in a list of texts, or -1 for a single record
+    and for the query. The caller drops the listed records and resends."""
 
     REASONS = ("control_token", "too_many_tokens", "too_many_bytes", "invalid_text")
 
     def __init__(self, reason: str, message: str, index: int = -1):
         super().__init__("text_rejected", message, 406)
-        self.reason = reason
-        self.index = index
+        self.items = [(index, reason)]
+
+    @classmethod
+    def many(cls, found: list["TextRejected"]) -> "TextRejected":
+        """One error for every refusal in a request."""
+        first = found[0]
+        extra = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+        out = cls(first.items[0][1], str(first) + extra)
+        out.items = [item for f in found for item in f.items]
+        return out
 
 
 class Cancelled(Exception):
@@ -145,22 +154,24 @@ class Engine:
         return self.tok(text, add_special_tokens=False).input_ids
 
     def query_ids(self, text) -> list[int]:
-        """Token ids for the query and the end of the user turn. A bad query
-        is the caller's mistake, so it is a plain bad request."""
+        """Token ids for the query and the end of the user turn. A query
+        that is not text at all is a bad request; one that cannot be used
+        (control token, too long, invalid Unicode) is a rejection at index
+        -1, the same error a record gets."""
         if not isinstance(text, str):
             raise RequestError("bad_request", "query must be a string")
         try:
             size = len(text.encode())
         except UnicodeEncodeError:
-            raise RequestError("bad_text", "query is not valid Unicode text") from None
+            raise TextRejected("invalid_text", "query is not valid Unicode text") from None
         if not text.strip():
             raise RequestError("bad_request", "query is empty")
         if size > self.limits.max_text_bytes:
-            raise RequestError(
-                "too_large", f"query is over {self.limits.max_text_bytes} bytes", 413)
+            raise TextRejected(
+                "too_many_bytes", f"query is {size} bytes, limit is {self.limits.max_text_bytes}")
         ids = self._ids(text)
         if self._forbidden.intersection(ids):
-            raise RequestError("bad_text", "query contains a model control token")
+            raise TextRejected("control_token", "query contains a model control token")
         return ids + self.query_end_ids
 
     def record_ids(self, text, index: int = -1) -> list[int]:
@@ -217,20 +228,34 @@ class Engine:
     # server can do it before it takes the model lock.
 
     def prepare_texts(self, texts, query, max_tokens) -> tuple[list[int], int]:
-        """Validate a text request and return (prompt ids, max_tokens). It
-        stops at the first refused text and as soon as the running total no
-        longer fits the window."""
+        """Validate a text request and return (prompt ids, max_tokens).
+
+        Every text is checked, so one TextRejected lists all the refused
+        ones and the caller can drop them in a single resend. It stops early
+        only when the texts accepted so far already overflow the window:
+        dropping more could not make that request fit."""
         if not isinstance(texts, list):
             raise RequestError("bad_request", "texts must be a list")
         if len(texts) > self.limits.max_records:
             raise RequestError("too_large", f"over {self.limits.max_records} texts", 413)
         max_tokens = self._max_tokens(max_tokens)
-        q = self.query_ids(query)
+        refused: list[TextRejected] = []
+        q: list[int] = []
+        try:
+            q = self.query_ids(query)
+        except TextRejected as e:
+            refused.append(e)
         ids = list(self.prefix_ids)
         for i, t in enumerate(texts):
-            ids += self.record_ids(t, i)
+            try:
+                ids += self.record_ids(t, i)
+            except TextRejected as e:
+                refused.append(e)
+                continue
             self._fits(len(ids) + len(q), max_tokens)
         self._fits(len(ids) + len(q), max_tokens)
+        if refused:
+            raise TextRejected.many(refused)
         return ids + q, max_tokens
 
     def prepare_segments(self, segs: list[wire.Segment], query, max_tokens):
