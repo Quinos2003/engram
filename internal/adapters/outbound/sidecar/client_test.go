@@ -27,9 +27,12 @@ func testFP() domain.Fingerprint {
 		DType: "float32", Positions: "rope:10000", Layers: 2, KVHeads: 2, HeadDim: 4}
 }
 
+// testPrefix is the fake sidecar's prefix length.
+const testPrefix = 15
+
 func testSegment(fp domain.Fingerprint, tokens int, seed float32) domain.Segment {
 	n := fp.KVHeads * tokens * fp.HeadDim
-	seg := domain.Segment{Fingerprint: fp, Tokens: tokens, BasePos: 15}
+	seg := domain.Segment{Fingerprint: fp, Tokens: tokens, BasePos: testPrefix}
 	for l := 0; l < fp.Layers; l++ {
 		k, v := make([]float32, n), make([]float32, n)
 		for i := range k {
@@ -57,7 +60,7 @@ func frame(t *testing.T, seg domain.Segment, dtype byte) []byte {
 
 func fpJSON(fp domain.Fingerprint) map[string]any {
 	return map[string]any{"model": fp.Model, "revision": fp.Revision, "tokenizer": fp.Tokenizer,
-		"prefix": fp.Prefix, "dtype": fp.DType, "positions": fp.Positions, "layers": fp.Layers, "kv_heads": fp.KVHeads, "head_dim": fp.HeadDim, "key": fp.Key()}
+		"prefix": fp.Prefix, "dtype": fp.DType, "positions": fp.Positions, "layers": fp.Layers, "kv_heads": fp.KVHeads, "head_dim": fp.HeadDim, "key": fp.Key(), "prefix_tokens": testPrefix}
 }
 
 // fake is a stand-in sidecar. Each field replaces one endpoint.
@@ -67,7 +70,7 @@ type fake struct {
 	missing     http.HandlerFunc
 	load        http.HandlerFunc
 	generate    http.HandlerFunc
-	calls       atomic.Int64
+	calls       atomic.Int64 // every call except fingerprint
 	mu          sync.Mutex
 }
 
@@ -86,7 +89,9 @@ func (f *fake) start(t *testing.T, opts ...Option) *Client {
 	mux := http.NewServeMux()
 	route := func(method, path string, h *http.HandlerFunc) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-			f.calls.Add(1)
+			if path != "/v1/fingerprint" {
+				f.calls.Add(1)
+			}
 			f.mu.Lock()
 			fn := *h
 			f.mu.Unlock()
@@ -170,6 +175,16 @@ func TestFingerprintRejectsBadReplies(t *testing.T) {
 	delete(noDType, "dtype")
 	noPositions := fpJSON(testFP())
 	noPositions["positions"] = ""
+	noPrefix := fpJSON(testFP())
+	delete(noPrefix, "prefix_tokens")
+	zeroPrefix := fpJSON(testFP())
+	zeroPrefix["prefix_tokens"] = 0
+	noModel := fpJSON(testFP())
+	noModel["model"] = ""
+	noHeads := fpJSON(testFP())
+	noHeads["kv_heads"] = 0
+	noDim := fpJSON(testFP())
+	noDim["head_dim"] = -4
 	enc := func(v any) []byte { b, _ := json.Marshal(v); return b }
 	cases := map[string][]byte{
 		"not json":      []byte("<html>"),
@@ -178,6 +193,11 @@ func TestFingerprintRejectsBadReplies(t *testing.T) {
 		"zero layers":   enc(noLayers),
 		"no dtype":      enc(noDType),
 		"no positions":  enc(noPositions),
+		"no prefix len": enc(noPrefix),
+		"zero prefix":   enc(zeroPrefix),
+		"no model":      enc(noModel),
+		"zero heads":    enc(noHeads),
+		"negative dim":  enc(noDim),
 		"wrong type":    []byte(`{"layers":"two"}`),
 		"empty object":  []byte(`{}`),
 		"oversized":     bytes.Repeat([]byte(" "), maxJSONResponse+1),
@@ -342,6 +362,9 @@ func TestEncodeRejectsMalformedFrames(t *testing.T) {
 		"more tokens":    put(20, 4),
 		"huge tokens":    put(20, math.MaxUint32),
 		"huge base":      put(24, math.MaxUint32),
+		"base before":    put(24, testPrefix-1),
+		"base after":     put(24, testPrefix+1),
+		"base zero":      put(24, 0),
 		"truncated":      good[:len(good)-1],
 		"trailing bytes": append(append([]byte(nil), good...), 0),
 		"nan":            nan,
@@ -488,7 +511,7 @@ func TestLoad(t *testing.T) {
 				if k != key {
 					t.Errorf("key %+v", k)
 				}
-				got, err := readSegment(rest, fp, 16)
+				got, err := readSegment(rest, fp, 16, testPrefix)
 				if err != nil || !reflect.DeepEqual(got, seg) {
 					t.Errorf("segment did not survive: %v", err)
 				}
@@ -632,9 +655,10 @@ func TestGenerateRejectsBadRequestsWithoutCalling(t *testing.T) {
 	}
 }
 
-// Three statuses map to three core errors, and nothing else does.
+// Three statuses map to three core errors by status alone. A 406 only
+// becomes a rejection with a usable list (see TestRejections).
 func TestStatusesMapToCoreErrors(t *testing.T) {
-	core := []error{domain.ErrFingerprint, domain.ErrNotLoaded, domain.ErrContextSize}
+	core := []error{domain.ErrFingerprint, domain.ErrNotLoaded, domain.ErrContextSize, domain.ErrRejected}
 	cases := []struct {
 		status int
 		code   string
@@ -644,7 +668,12 @@ func TestStatusesMapToCoreErrors(t *testing.T) {
 		{410, "not_loaded", domain.ErrNotLoaded},
 		{422, "context_size", domain.ErrContextSize},
 		{400, "bad_request", nil},
+		{401, "unauthorized", nil},
+		{403, "forbidden", nil},
 		{404, "not_found", nil},
+		{406, "text_rejected", nil}, // no list of rejected texts: not a rejection
+		{415, "unsupported_media_type", nil},
+		{503, "busy", nil},
 		{413, "too_large", nil},
 		{500, "internal", nil},
 	}
@@ -838,5 +867,361 @@ func TestAlreadyCancelledContextMakesNoCall(t *testing.T) {
 	}
 	if n := f.calls.Load(); n != 0 {
 		t.Errorf("sidecar was called %d times", n)
+	}
+}
+
+func rejection(items string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusNotAcceptable)
+		io.WriteString(w, `{"error":{"code":"text_rejected","message":"refused","rejected":`+items+`}}`)
+	}
+}
+
+func TestRejections(t *testing.T) {
+	key := testKey("a", testFP())
+	texts := ports.GenerateRequest{Texts: []string{"a", "b", "c", "d"}, Query: "q", MaxTokens: 4}
+	segs := ports.GenerateRequest{Segments: []domain.SegmentKey{key}, Query: "q", MaxTokens: 4}
+	item := func(i int, r string) domain.Rejection { return domain.Rejection{Index: i, Reason: r} }
+	cases := []struct {
+		name  string
+		items string
+		req   *ports.GenerateRequest // nil means Encode
+		want  []domain.Rejection     // nil means it must not be a rejection
+	}{
+		{"encode", `[{"index":-1,"reason":"control_token"}]`, nil, []domain.Rejection{item(-1, "control_token")}},
+		{"encode with a text index", `[{"index":0,"reason":"control_token"}]`, nil, nil},
+		{"every refused text", `[{"index":1,"reason":"control_token"},{"index":3,"reason":"too_many_tokens"}]`, &texts,
+			[]domain.Rejection{item(1, "control_token"), item(3, "too_many_tokens")}},
+		{"query and a text", `[{"index":-1,"reason":"too_many_bytes"},{"index":0,"reason":"invalid_text"}]`, &texts,
+			[]domain.Rejection{item(-1, "too_many_bytes"), item(0, "invalid_text")}},
+		{"query of a segment request", `[{"index":-1,"reason":"control_token"}]`, &segs, []domain.Rejection{item(-1, "control_token")}},
+		{"text index on a segment request", `[{"index":0,"reason":"control_token"}]`, &segs, nil},
+		{"index past the texts", `[{"index":4,"reason":"control_token"}]`, &texts, nil},
+		{"index below minus one", `[{"index":-2,"reason":"control_token"}]`, &texts, nil},
+		{"repeated index", `[{"index":1,"reason":"x"},{"index":1,"reason":"y"}]`, &texts, nil},
+		{"out of order", `[{"index":2,"reason":"x"},{"index":1,"reason":"y"}]`, &texts, nil},
+		{"empty list", `[]`, &texts, nil},
+		{"null list", `null`, &texts, nil},
+		{"no index", `[{"reason":"x"}]`, &texts, nil},
+		{"no reason", `[{"index":1}]`, &texts, nil},
+		{"wrong type", `[{"index":"1","reason":"x"}]`, &texts, nil},
+	}
+	for _, tc := range cases {
+		h := rejection(tc.items)
+		c := (&fake{encode: h, generate: h}).start(t)
+		var err error
+		if tc.req == nil {
+			_, err = c.Encode(ctx, key, "x")
+		} else {
+			_, err = c.Generate(ctx, *tc.req)
+		}
+		var rej *domain.RejectedError
+		if tc.want == nil {
+			if err == nil || errors.As(err, &rej) || errors.Is(err, domain.ErrRejected) {
+				t.Errorf("%s: got %v, want a plain error", tc.name, err)
+			}
+			continue
+		}
+		if !errors.As(err, &rej) || !errors.Is(err, domain.ErrRejected) || !reflect.DeepEqual(rej.Items, tc.want) {
+			t.Errorf("%s: got %v", tc.name, err)
+		}
+	}
+}
+
+// Text that is not valid UTF-8 never leaves the process: JSON would replace
+// the bad bytes and the sidecar would encode different text.
+func TestInvalidUTF8IsRejectedLocally(t *testing.T) {
+	f := &fake{encode: reply(nil), generate: reply([]byte(genReply))}
+	c := f.start(t)
+	key := testKey("a", testFP())
+	var rej *domain.RejectedError
+	_, err := c.Encode(ctx, key, "bad \xff byte")
+	if !errors.As(err, &rej) || !reflect.DeepEqual(rej.Items, []domain.Rejection{{Index: -1, Reason: "invalid_text"}}) {
+		t.Errorf("encode: got %v", err)
+	}
+	_, err = c.Generate(ctx, ports.GenerateRequest{Texts: []string{"ok", "\xc3", "fine", "\xed\xa0\x80"}, Query: "q", MaxTokens: 4})
+	if !errors.As(err, &rej) || !reflect.DeepEqual(rej.Items, []domain.Rejection{{Index: 1, Reason: "invalid_text"}, {Index: 3, Reason: "invalid_text"}}) {
+		t.Errorf("texts: got %v", err)
+	}
+	_, err = c.Generate(ctx, ports.GenerateRequest{Texts: []string{"ok"}, Query: "q\xff", MaxTokens: 4})
+	if !errors.As(err, &rej) || !reflect.DeepEqual(rej.Items, []domain.Rejection{{Index: -1, Reason: "invalid_text"}}) {
+		t.Errorf("query: got %v", err)
+	}
+	if n := f.calls.Load(); n != 0 {
+		t.Errorf("sidecar was called %d times", n)
+	}
+}
+
+func TestTokenIsSentOnEveryCallAndNeverInErrors(t *testing.T) {
+	const token = "0123456789abcdef-test-only"
+	var seen []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.Path+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.URL.Path == "/v1/fingerprint" {
+			json.NewEncoder(w).Encode(fpJSON(testFP()))
+			return
+		}
+		io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, `{"error":{"code":"unauthorized","message":"missing or wrong bearer token"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	c, err := New(srv.URL, WithToken(token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range allCalls(c) {
+		err := call(ctx)
+		if name == "fingerprint" {
+			continue
+		}
+		var se *Error
+		if !errors.As(err, &se) || se.Status != 401 {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if err != nil && strings.Contains(err.Error(), token) {
+			t.Errorf("%s: token leaked into the error", name)
+		}
+	}
+	paths := map[string]bool{}
+	for _, s := range seen {
+		path, auth, _ := strings.Cut(s, " ")
+		paths[path] = true
+		if auth != "Bearer "+token {
+			t.Errorf("%s was sent %q", path, auth)
+		}
+	}
+	for _, p := range []string{"/healthz", "/v1/fingerprint", "/v1/encode", "/v1/missing", "/v1/load", "/v1/generate"} {
+		if !paths[p] {
+			t.Errorf("%s was never called", p)
+		}
+	}
+	// without a token no header is sent, and a line break cannot smuggle one in
+	seen = nil
+	c, _ = New(srv.URL)
+	c.Health(ctx)
+	if len(seen) != 1 || seen[0] != "/healthz " {
+		t.Errorf("without a token: %q", seen)
+	}
+	if _, err := New(srv.URL, WithToken("a\r\nX-Evil: 1")); err == nil {
+		t.Error("token with a line break accepted")
+	}
+}
+
+func TestRequestsCarryTheExactContentTypes(t *testing.T) {
+	got := map[string]string{}
+	var mu sync.Mutex
+	note := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			mu.Lock()
+			got[r.URL.Path] = r.Header.Get("Content-Type")
+			if r.Header.Get("Origin") != "" {
+				t.Errorf("%s carried an Origin header", r.URL.Path)
+			}
+			mu.Unlock()
+			io.WriteString(w, body)
+		}
+	}
+	enc := func(w http.ResponseWriter, r *http.Request) {
+		note("")(w, r)
+		w.Write(frame(t, testSegment(testFP(), 3, 1), dtypeFloat32))
+	}
+	c := (&fake{encode: enc, missing: note(`{"missing":[]}`), load: note(`{}`), generate: note(genReply)}).start(t)
+	for name, call := range allCalls(c) {
+		if err := call(ctx); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	want := map[string]string{"/v1/encode": "application/json", "/v1/missing": "application/json",
+		"/v1/generate": "application/json", "/v1/load": "application/vnd.engram.load"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestRedirectsAreRefused(t *testing.T) {
+	var elsewhere atomic.Int64
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere.Add(1)
+		json.NewEncoder(w).Encode(fpJSON(testFP()))
+	}))
+	t.Cleanup(other.Close)
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			http.Redirect(w, r, other.URL+r.URL.Path, status)
+		}))
+		t.Cleanup(srv.Close)
+		// a caller's client that would follow redirects is overridden too
+		for _, opts := range [][]Option{{WithToken("0123456789abcdef")}, {WithToken("0123456789abcdef"), WithHTTPClient(&http.Client{})}} {
+			c, err := New(srv.URL, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, call := range allCalls(c) {
+				err := call(ctx)
+				var se *Error
+				if !errors.As(err, &se) || se.Status != status {
+					t.Errorf("%d %s: got %v", status, name, err)
+				}
+			}
+		}
+	}
+	if n := elsewhere.Load(); n != 0 {
+		t.Errorf("the redirect target was called %d times", n)
+	}
+}
+
+func TestLoadChecksTheBasePosition(t *testing.T) {
+	fp := testFP()
+	for _, base := range []int{0, testPrefix - 1, testPrefix + 1, 4000} {
+		seg := testSegment(fp, 3, 1)
+		seg.BasePos = base
+		f := &fake{load: reply([]byte(`{"held":true}`))}
+		if err := f.start(t).Load(ctx, testKey("a", fp), seg); err == nil || !strings.Contains(err.Error(), "prefix ends at 15") {
+			t.Errorf("base %d: got %v", base, err)
+		}
+		if n := f.calls.Load(); n != 0 {
+			t.Errorf("base %d: sidecar was called %d times", base, n)
+		}
+	}
+}
+
+func TestLoadOfAModelTheSidecarDoesNotRun(t *testing.T) {
+	other := testFP()
+	other.Model = "m2"
+	f := &fake{load: reply([]byte(`{"held":true}`))}
+	c := f.start(t)
+	// key and segment agree with each other, but not with the sidecar
+	if err := c.Load(ctx, testKey("a", other), testSegment(other, 3, 1)); !errors.Is(err, domain.ErrFingerprint) {
+		t.Errorf("got %v", err)
+	}
+	if n := f.calls.Load(); n != 0 {
+		t.Errorf("sidecar was called %d times", n)
+	}
+	// once the sidecar does run it, the stale fingerprint is refreshed
+	f.reportAs(other)
+	if err := c.Load(ctx, testKey("a", other), testSegment(other, 3, 1)); err != nil {
+		t.Errorf("after restart: %v", err)
+	}
+}
+
+// readSegment edge cases, each on a frame that is valid in every other way.
+func TestReadSegmentLimits(t *testing.T) {
+	fp := testFP()
+	read := func(seg domain.Segment, dtype byte, maxTokens int, edit func([]byte)) error {
+		b := frame(t, seg, dtype)
+		if edit != nil {
+			edit(b)
+		}
+		_, err := readSegment(b, fp, maxTokens, testPrefix)
+		return err
+	}
+	if err := read(testSegment(fp, 4, 1), dtypeFloat32, 4, nil); err != nil {
+		t.Errorf("tokens at the limit: %v", err)
+	}
+	if err := read(testSegment(fp, 5, 1), dtypeFloat32, 4, nil); !errors.Is(err, ErrFrame) {
+		t.Errorf("tokens over the limit: %v", err)
+	}
+	// zero tokens with a matching (empty) payload
+	zero := frame(t, testSegment(fp, 1, 1), dtypeFloat32)[:headerSize]
+	binary.LittleEndian.PutUint32(zero[20:], 0)
+	if _, err := readSegment(zero, fp, 4, testPrefix); !errors.Is(err, ErrFrame) {
+		t.Errorf("zero tokens: %v", err)
+	}
+	// float16 payloads holding infinity or NaN, first and last value
+	for name, h := range map[string]uint16{"+inf": 0x7c00, "-inf": 0xfc00, "nan": 0x7e00, "signalling nan": 0x7c01} {
+		for _, at := range []int{headerSize, -2} {
+			err := read(testSegment(fp, 3, 1), dtypeFloat16, 4, func(b []byte) {
+				off := at
+				if off < 0 {
+					off += len(b)
+				}
+				binary.LittleEndian.PutUint16(b[off:], h)
+			})
+			if !errors.Is(err, ErrFrame) {
+				t.Errorf("float16 %s at %d: %v", name, at, err)
+			}
+		}
+	}
+	// the largest finite half is fine
+	if err := read(testSegment(fp, 3, 1), dtypeFloat16, 4, func(b []byte) {
+		binary.LittleEndian.PutUint16(b[headerSize:], 0x7bff)
+	}); err != nil {
+		t.Errorf("largest finite half: %v", err)
+	}
+}
+
+func TestReplyAtTheLimitIsReadAndOneByteOverIsNot(t *testing.T) {
+	pad := func(n int) []byte {
+		b := []byte(genReply)
+		return append(b, bytes.Repeat([]byte(" "), n-len(b))...)
+	}
+	for _, chunked := range []bool{false, true} {
+		send := func(body []byte) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				if chunked {
+					w.(http.Flusher).Flush() // no Content-Length
+				}
+				w.Write(body)
+			}
+		}
+		req := ports.GenerateRequest{Texts: []string{"a"}, Query: "q", MaxTokens: 4}
+		c := (&fake{generate: send(pad(maxJSONResponse))}).start(t)
+		if out, err := c.Generate(ctx, req); err != nil || out.Text != "4200" {
+			t.Errorf("chunked=%v at the limit: %v", chunked, err)
+		}
+		c = (&fake{generate: send(pad(maxJSONResponse + 1))}).start(t)
+		if _, err := c.Generate(ctx, req); !errors.Is(err, ErrTooLarge) {
+			t.Errorf("chunked=%v one over: %v", chunked, err)
+		}
+	}
+}
+
+func TestErrorBodyIsReadOnlyUpToItsLimit(t *testing.T) {
+	// a sidecar error whose JSON ends exactly at the limit is understood
+	head := `{"error":{"code":"too_large","message":"`
+	tail := `"}}`
+	fill := strings.Repeat("m", maxErrorResponse-len(head)-len(tail))
+	c := (&fake{generate: func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.WriteHeader(413)
+		io.WriteString(w, head+fill+tail)
+	}}).start(t)
+	req := ports.GenerateRequest{Texts: []string{"a"}, Query: "q", MaxTokens: 4}
+	_, err := c.Generate(ctx, req)
+	var se *Error
+	if !errors.As(err, &se) || se.Code != "too_large" {
+		t.Errorf("at the limit: %v", err)
+	}
+	// one byte longer is cut, so it no longer parses; the read still ends
+	var sent atomic.Int64
+	c = (&fake{generate: func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.WriteHeader(413)
+		io.WriteString(w, head+fill+"m"+tail)
+		chunk := bytes.Repeat([]byte("x"), 64<<10)
+		for i := 0; i < 2048; i++ { // 128 MiB if the client kept reading
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			sent.Add(int64(len(chunk)))
+		}
+	}}).start(t)
+	_, err = c.Generate(ctx, req)
+	if !errors.As(err, &se) || se.Status != 413 || se.Code != "unknown" {
+		t.Errorf("over the limit: %v", err)
+	}
+	if len(se.Message) > 1024 {
+		t.Errorf("error message is %d bytes", len(se.Message))
+	}
+	if n := sent.Load(); n > 16<<20 {
+		t.Errorf("client read on for %d bytes of an error body", n)
 	}
 }
