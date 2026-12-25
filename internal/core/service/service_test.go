@@ -596,3 +596,12 @@ func TestEmptyStoreStillAnswers(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 }
+
+func TestRejectionWithNoItemsIsAnErrorAfterOneGenerate(t *testing.T) {
+	s, rt, _ := newSvc()
+	s.Put(context.Background(), "a", "one")
+	rt.genErr = &domain.RejectedError{}
+	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q", Mode: domain.ModeText}); !errors.Is(err, domain.ErrRejected) || rt.gens != 1 {
+		t.Fatalf("err %v after %d generates", err, rt.gens)
+	}
+}
