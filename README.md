@@ -443,3 +443,78 @@ A complete final WAL entry with a bad checksum is treated as corruption, not as
 a torn write. The store fails loudly instead of dropping a write it may have
 acknowledged.
 
+## Storage
+
+### Record log
+
+`internal/adapters/outbound/lsm` is a log-structured merge (LSM) engine: writes
+go to an append-only log and a sorted in-memory table, which is written out as
+immutable sorted files that are merged in the background.
+
+| Piece | What it does |
+| --- | --- |
+| WAL (write-ahead log) | Every append writes one entry and fsyncs before it returns. One live WAL at a time. |
+| Memtable | Sorted in-memory table of the versions in the live WAL. |
+| SSTable | Immutable sorted file. Written when the memtable passes 4 MiB (default). 4 KiB data blocks, a bloom filter over IDs, a block index, a footer. |
+| Manifest | Names the live WAL and tables. Replaced atomically. |
+| Merge | A background goroutine joins 4 or more (default) neighbouring tables of similar size into one. This is size-tiered merging. **Every version is kept**, and a merge refuses to install a table whose version count differs from its inputs. |
+| Tail recovery | See [flow 7](#7-crash-recovery-of-the-record-log). Every cut is reported through `TailRecovery()`. |
+| Verify | `Verify()` reads every block of every table and the WAL. `VerifyOnOpen` runs it at start. Normal reads only check the blocks they touch. |
+
+Keys are (record ID, sequence): IDs ascending as bytes, newest sequence first
+within an ID. The newest version at or before an as-of is the first one a seek
+lands on.
+
+Things to know:
+
+- One writer at a time, one fsync per append. No group commit.
+- After any write-path I/O error the store refuses writes until reopened. Reads
+  keep working.
+- `Close` does not flush the memtable. The WAL is replayed on the next open.
+- If background merges keep failing, `Append` returns `ErrTooManyTables` at 96
+  tables (default).
+- No block cache. No repair tool.
+
+### Segment codecs
+
+`internal/adapters/outbound/kvcodec` has three codecs. All write the same
+container: a header with the full fingerprint and tensor shape, a body, and a
+CRC-32C.
+
+| Codec | Stores each value as | Loss |
+| --- | --- | --- |
+| `f32` | little-endian float32 | None, bit-exact. |
+| `f16` | IEEE half, round to nearest even | Exact for values a float16 model produces. `Encode` fails with `ErrHalfRange` if a finite value would round to infinity. |
+| `q8` | one byte, with a low bound and step per channel | Lossy. Outliers, NaN and infinities are stored exactly in an escape list. |
+
+Bytes per token, including the header:
+
+| Codec | 24 layers, 2 KV heads, 64 dim: 16 / 64 / 256 tokens | 28 layers, 2 KV heads, 128 dim: 16 / 64 / 256 tokens |
+| --- | --- | --- |
+| `f32` | 24,582 / 24,577 / 24,576 | 57,350 / 57,345 / 57,344 |
+| `f16` | 12,294 / 12,289 / 12,288 | 28,678 / 28,673 / 28,672 |
+| `q8` | 9,250 / 6,947 / 6,389 | 21,567 / 16,212 / 14,914 |
+
+Source: PR #2, **synthetic** float32 tensors, Apple M-series, one core,
+Go 1.27. `q8` pays 8 bytes per channel for its ranges whatever the token
+count, so short segments cost more per token. The 28 x 2 x 128 shape is the one
+the sidecar reports for Qwen2.5-1.5B, where real float32 segments measured
+57,347 bytes per token on the wire (PR #4).
+
+### Segment store
+
+`internal/adapters/outbound/segfs` keeps one file per segment key:
+
+```
+<root>/<first byte of the hash, 2 hex digits>/<SHA-256 of the key, 64 hex digits>.seg
+<root>/LOCK
+```
+
+- A segment key is (record ID, sequence, fingerprint key). No part of it is
+  used in a path.
+- Each file holds the key, the blob and a CRC-32C. A damaged file, or one
+  holding another key, is reported as missing, so the caller rebuilds it.
+- Writes go to a temp file, fsync, rename, fsync of the directory.
+- The key does not name the codec. **Use one codec per directory.**
+- No eviction, no size cap on the whole store, no cleanup.
+
