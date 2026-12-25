@@ -27,7 +27,9 @@
 //	NNNNNN.wal  the one live write-ahead log
 //	NNNNNN.sst  immutable sorted tables
 //	*.tmp       a file being written; removed on open
-//	*.wal.torn  bytes cut off a WAL under RecoverTornTail; never read or removed
+//	NNNNNN.wal.OFFSET.N.torn
+//	            bytes cut off a WAL under RecoverTornTail; one file per
+//	            recovery, never overwritten, read or removed
 //
 // The byte layouts are described next to the code that writes them: wal.go,
 // sstable.go and manifest.go. Every byte of every file is covered by a
@@ -48,11 +50,16 @@
 // not name, opens the tables and replays the WAL. A final WAL entry that
 // stops short of its declared length was a write in progress when the
 // process died; it is cut off. So is a tail that is all zero bytes, which
-// is what a filesystem leaves when it grew the file but lost the data.
+// is what a filesystem leaves when it grew the file but lost the data. A
+// lost sector under acknowledged writes reads back as zeros too and looks
+// the same, so a zero-tail cut is always reported through TailRecovery,
+// and Options.StrictZeroTail refuses it instead.
+//
 // Anything else that fails a check, in any file, makes Open or the read
 // that hits it return an error wrapping domain.ErrCorrupt. Nothing else is
 // repaired or skipped, unless Options.RecoverTornTail is set: then a
-// damaged tail of the WAL is saved to a ".torn" file, cut off and reported.
+// damaged tail of the WAL is saved to a new ".torn" file, cut off and
+// reported.
 //
 // # Concurrency
 //
@@ -75,6 +82,15 @@
 //
 // Reads run in parallel with each other and with the disk work of an
 // append, flush or merge.
+//
+// # When background merges fail
+//
+// A merge that fails before its manifest update changes nothing, and the
+// store keeps taking writes. The failure is kept (BackgroundError), counted
+// (BackgroundFailures) and passed to Options.OnBackgroundError, and only a
+// background merge that succeeds clears it. If merges keep failing, tables
+// pile up; at Options.MaxTables Append returns ErrTooManyTables until a
+// merge gets through.
 //
 // # As-of
 //
