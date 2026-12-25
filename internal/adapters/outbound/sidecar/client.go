@@ -1,0 +1,460 @@
+// Package sidecar implements ports.Runtime over HTTP against the Python
+// model sidecar in runtime/.
+package sidecar
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Quinos2003/engram/internal/core/domain"
+	"github.com/Quinos2003/engram/internal/core/ports"
+)
+
+// DefaultURL is where `make runtime` listens.
+const DefaultURL = "http://127.0.0.1:8765"
+
+const (
+	maxJSONResponse  = 1 << 20
+	maxErrorResponse = 64 << 10
+)
+
+var (
+	// ErrUnavailable means no sidecar answered at the configured address.
+	ErrUnavailable = errors.New("sidecar: not reachable")
+	// ErrTooLarge means a request or response is over the adapter's limit.
+	ErrTooLarge = errors.New("sidecar: over the size limit")
+)
+
+// Error is a failure the sidecar reported.
+type Error struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("sidecar: %s (%s, http %d)", e.Message, e.Code, e.Status)
+}
+
+// Client talks to one sidecar. It is safe for concurrent use.
+type Client struct {
+	base string
+	hc   *http.Client
+
+	shortTimeout     time.Duration // fingerprint, missing, health
+	segmentTimeout   time.Duration // encode, load
+	generateTimeout  time.Duration
+	maxSegmentTokens int
+	maxRequestBytes  int64
+	dtype            byte
+
+	mu sync.Mutex
+	fp *domain.Fingerprint
+}
+
+var _ ports.Runtime = (*Client)(nil)
+
+type Option func(*Client)
+
+// WithHTTPClient replaces the HTTP client. Timeouts still come from the
+// per-call contexts.
+func WithHTTPClient(hc *http.Client) Option { return func(c *Client) { c.hc = hc } }
+
+// WithTimeouts sets the limit for the short calls (fingerprint, missing,
+// health), for the calls that move one segment (encode, load) and for
+// generate. Zero keeps the default.
+func WithTimeouts(short, segment, generate time.Duration) Option {
+	return func(c *Client) {
+		if short > 0 {
+			c.shortTimeout = short
+		}
+		if segment > 0 {
+			c.segmentTimeout = segment
+		}
+		if generate > 0 {
+			c.generateTimeout = generate
+		}
+	}
+}
+
+// WithMaxSegmentTokens bounds the segment the adapter will read back from
+// an encode call. It should match the sidecar's record limit.
+func WithMaxSegmentTokens(n int) Option { return func(c *Client) { c.maxSegmentTokens = n } }
+
+// WithMaxRequestBytes bounds any request body the adapter sends.
+func WithMaxRequestBytes(n int64) Option { return func(c *Client) { c.maxRequestBytes = n } }
+
+// WithFloat16 moves tensors as float16. It halves the bytes on the wire and
+// rounds every value; the default float32 is exact.
+func WithFloat16() Option { return func(c *Client) { c.dtype = dtypeFloat16 } }
+
+// New returns a client for the sidecar at baseURL, e.g. DefaultURL.
+func New(baseURL string, opts ...Option) (*Client, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("sidecar: bad url %q: %w", baseURL, err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("sidecar: url %q must be http://host:port", baseURL)
+	}
+	c := &Client{
+		base:             strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/"),
+		hc:               &http.Client{},
+		shortTimeout:     10 * time.Second,
+		segmentTimeout:   2 * time.Minute,
+		generateTimeout:  15 * time.Minute,
+		maxSegmentTokens: 1024,
+		maxRequestBytes:  64 << 20,
+		dtype:            dtypeFloat32,
+	}
+	for _, o := range opts {
+		o(c)
+	}
+	return c, nil
+}
+
+// wireKey is a segment key in JSON. The record ID is caller-chosen bytes, so
+// it travels as base64 and is never part of a URL or path.
+type wireKey struct {
+	ID          []byte `json:"id"`
+	Seq         uint64 `json:"seq"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func toWire(k domain.SegmentKey) wireKey {
+	return wireKey{ID: []byte(k.ID), Seq: uint64(k.Seq), Fingerprint: k.Fingerprint}
+}
+
+func checkKey(k domain.SegmentKey) error {
+	if k.ID == "" {
+		return domain.ErrEmptyID
+	}
+	if len(k.Fingerprint) != 2*keySize {
+		return fmt.Errorf("sidecar: segment key for %q has no fingerprint key", k.ID)
+	}
+	return nil
+}
+
+// Fingerprint asks the sidecar for its fingerprint. It asks every time, so
+// a sidecar restarted with another model is noticed on the next read.
+func (c *Client) Fingerprint(ctx context.Context) (domain.Fingerprint, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.shortTimeout)
+	defer cancel()
+	body, err := c.do(ctx, "fingerprint", http.MethodGet, "/v1/fingerprint", "", nil, maxJSONResponse)
+	if err != nil {
+		return domain.Fingerprint{}, err
+	}
+	var w struct {
+		Model     string `json:"model"`
+		Revision  string `json:"revision"`
+		Tokenizer string `json:"tokenizer"`
+		Prefix    string `json:"prefix"`
+		DType     string `json:"dtype"`
+		Positions string `json:"positions"`
+		Layers    int    `json:"layers"`
+		KVHeads   int    `json:"kv_heads"`
+		HeadDim   int    `json:"head_dim"`
+		Key       string `json:"key"`
+	}
+	if err := json.Unmarshal(body, &w); err != nil {
+		return domain.Fingerprint{}, fmt.Errorf("sidecar: fingerprint: bad reply: %w", err)
+	}
+	fp := domain.Fingerprint{Model: w.Model, Revision: w.Revision, Tokenizer: w.Tokenizer,
+		Prefix: w.Prefix, DType: w.DType, Positions: w.Positions,
+		Layers: w.Layers, KVHeads: w.KVHeads, HeadDim: w.HeadDim}
+	if err := fp.Validate(); err != nil {
+		return domain.Fingerprint{}, fmt.Errorf("sidecar: fingerprint: %w", err)
+	}
+	if fp.Revision == "" || fp.Tokenizer == "" || fp.Prefix == "" {
+		return domain.Fingerprint{}, errors.New("sidecar: fingerprint: reply is missing revision, tokenizer or prefix")
+	}
+	// The sidecar stamps segments with its own digest of these fields. If
+	// the two sides disagree on it, no segment would ever match.
+	if w.Key != fp.Key() {
+		return domain.Fingerprint{}, fmt.Errorf("sidecar: fingerprint: sidecar key %q is not the core's key %q for the same fields", w.Key, fp.Key())
+	}
+	c.mu.Lock()
+	c.fp = &fp
+	c.mu.Unlock()
+	return fp, nil
+}
+
+// lastFingerprint is the last fingerprint seen. Encode uses it to bound and
+// check the reply without a second round trip per record.
+func (c *Client) lastFingerprint(ctx context.Context) (domain.Fingerprint, error) {
+	c.mu.Lock()
+	cached := c.fp
+	c.mu.Unlock()
+	if cached != nil {
+		return *cached, nil
+	}
+	return c.Fingerprint(ctx)
+}
+
+// Encode builds the segment for one record's text. The sidecar keeps it
+// under key and returns it.
+func (c *Client) Encode(ctx context.Context, key domain.SegmentKey, text string) (domain.Segment, error) {
+	if err := checkKey(key); err != nil {
+		return domain.Segment{}, err
+	}
+	fp, err := c.lastFingerprint(ctx)
+	if err != nil {
+		return domain.Segment{}, err
+	}
+	limit, ok := frameSize(fp.Layers, fp.KVHeads, fp.HeadDim, c.maxSegmentTokens, c.dtype)
+	if !ok {
+		return domain.Segment{}, fmt.Errorf("%w: segment limit overflows", ErrTooLarge)
+	}
+	dtype := "float32"
+	if c.dtype == dtypeFloat16 {
+		dtype = "float16"
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.segmentTimeout)
+	defer cancel()
+	body, err := c.postJSON(ctx, "encode", "/v1/encode",
+		map[string]any{"key": toWire(key), "text": text, "dtype": dtype}, limit)
+	if err != nil {
+		return domain.Segment{}, err
+	}
+	seg, err := readSegment(body, fp, c.maxSegmentTokens)
+	if errors.Is(err, domain.ErrFingerprint) {
+		// The sidecar may have been restarted with another model since the
+		// fingerprint was read. Ask again; if the segment is the new
+		// model's, return it under that fingerprint and let the caller
+		// compare.
+		fresh, ferr := c.Fingerprint(ctx)
+		if ferr != nil {
+			return domain.Segment{}, ferr
+		}
+		seg, err = readSegment(body, fresh, c.maxSegmentTokens)
+	}
+	if err != nil {
+		return domain.Segment{}, fmt.Errorf("sidecar: encode: %w", err)
+	}
+	return seg, nil
+}
+
+// Missing returns the keys the sidecar does not hold, in input order.
+func (c *Client) Missing(ctx context.Context, keys []domain.SegmentKey) ([]domain.SegmentKey, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	wk := make([]wireKey, len(keys))
+	for i, k := range keys {
+		if err := checkKey(k); err != nil {
+			return nil, err
+		}
+		wk[i] = toWire(k)
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.shortTimeout)
+	defer cancel()
+	body, err := c.postJSON(ctx, "missing", "/v1/missing", map[string]any{"keys": wk}, maxJSONResponse)
+	if err != nil {
+		return nil, err
+	}
+	var w struct {
+		Missing *[]int `json:"missing"`
+	}
+	if err := json.Unmarshal(body, &w); err != nil || w.Missing == nil {
+		return nil, fmt.Errorf("sidecar: missing: bad reply")
+	}
+	out := make([]domain.SegmentKey, 0, len(*w.Missing))
+	last := -1
+	for _, i := range *w.Missing {
+		if i <= last || i >= len(keys) {
+			return nil, fmt.Errorf("sidecar: missing: reply names index %d of %d out of order or range", i, len(keys))
+		}
+		last = i
+		out = append(out, keys[i])
+	}
+	return out, nil
+}
+
+// Load hands the sidecar a stored segment to keep under key. A segment or
+// key from another model is refused with domain.ErrFingerprint.
+func (c *Client) Load(ctx context.Context, key domain.SegmentKey, seg domain.Segment) error {
+	if err := checkKey(key); err != nil {
+		return err
+	}
+	if err := seg.Validate(); err != nil {
+		return fmt.Errorf("sidecar: load: %w", err)
+	}
+	if seg.Fingerprint.Key() != key.Fingerprint {
+		return fmt.Errorf("%w: segment does not belong under the key for %q", domain.ErrFingerprint, key.ID)
+	}
+	fkey, err := keyBytes(seg.Fingerprint)
+	if err != nil {
+		return err
+	}
+	head, err := json.Marshal(map[string]any{"key": toWire(key)})
+	if err != nil {
+		return err
+	}
+	f := seg.Fingerprint
+	size, ok := frameSize(f.Layers, f.KVHeads, f.HeadDim, seg.Tokens, c.dtype)
+	if !ok || size > c.maxRequestBytes-int64(8+len(head)) {
+		return fmt.Errorf("%w: load request is over %d bytes", ErrTooLarge, c.maxRequestBytes)
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, int(size)+8+len(head)))
+	buf.WriteString(loadMagic)
+	var n [4]byte
+	binary.LittleEndian.PutUint32(n[:], uint32(len(head)))
+	buf.Write(n[:])
+	buf.Write(head)
+	var scratch []byte
+	if err := writeSegment(buf, seg, fkey, c.dtype, &scratch); err != nil {
+		return fmt.Errorf("sidecar: load: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.segmentTimeout)
+	defer cancel()
+	_, err = c.do(ctx, "load", http.MethodPost, "/v1/load", "application/vnd.engram.load", buf.Bytes(), maxJSONResponse)
+	return err
+}
+
+// Generate answers the query from held segments or from texts, never both.
+func (c *Client) Generate(ctx context.Context, req ports.GenerateRequest) (ports.Generation, error) {
+	if len(req.Segments) > 0 && len(req.Texts) > 0 {
+		return ports.Generation{}, errors.New("sidecar: generate: both segments and texts given")
+	}
+	if req.Query == "" {
+		return ports.Generation{}, errors.New("sidecar: generate: query is empty")
+	}
+	if req.MaxTokens <= 0 {
+		return ports.Generation{}, errors.New("sidecar: generate: max tokens must be positive")
+	}
+	body := map[string]any{"query": req.Query, "max_tokens": req.MaxTokens}
+	if len(req.Texts) > 0 {
+		body["texts"] = req.Texts
+	} else {
+		wk := make([]wireKey, len(req.Segments))
+		for i, k := range req.Segments {
+			if err := checkKey(k); err != nil {
+				return ports.Generation{}, err
+			}
+			wk[i] = toWire(k)
+		}
+		body["segments"] = wk
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.generateTimeout)
+	defer cancel()
+	raw, err := c.postJSON(ctx, "generate", "/v1/generate", body, maxJSONResponse)
+	if err != nil {
+		return ports.Generation{}, err
+	}
+	var w struct {
+		Text          *string `json:"text"`
+		ContextTokens int     `json:"context_tokens"`
+		FirstTokenNS  int64   `json:"first_token_ns"`
+		TotalNS       int64   `json:"total_ns"`
+	}
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return ports.Generation{}, fmt.Errorf("sidecar: generate: bad reply: %w", err)
+	}
+	if w.Text == nil {
+		return ports.Generation{}, errors.New("sidecar: generate: reply has no text")
+	}
+	return ports.Generation{Text: *w.Text, ContextTokens: w.ContextTokens,
+		FirstTokenNS: w.FirstTokenNS, TotalNS: w.TotalNS}, nil
+}
+
+// Health reports whether the sidecar answers.
+func (c *Client) Health(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, c.shortTimeout)
+	defer cancel()
+	_, err := c.do(ctx, "health", http.MethodGet, "/healthz", "", nil, maxJSONResponse)
+	return err
+}
+
+func (c *Client) postJSON(ctx context.Context, op, path string, v any, limit int64) ([]byte, error) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("sidecar: %s: %w", op, err)
+	}
+	return c.do(ctx, op, http.MethodPost, path, "application/json", body, limit)
+}
+
+// do sends one request and returns the body of a 200 reply, reading at most
+// limit bytes of it.
+func (c *Client) do(ctx context.Context, op, method, path, ctype string, body []byte, limit int64) ([]byte, error) {
+	if int64(len(body)) > c.maxRequestBytes {
+		return nil, fmt.Errorf("%w: %s request is %d bytes, limit is %d", ErrTooLarge, op, len(body), c.maxRequestBytes)
+	}
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+	if err != nil {
+		return nil, fmt.Errorf("sidecar: %s: %w", op, err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", ctype)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, c.transportError(ctx, op, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorResponse))
+		return nil, replyError(op, resp.StatusCode, raw)
+	}
+	if resp.ContentLength > limit {
+		return nil, fmt.Errorf("sidecar: %s: %w: reply is %d bytes, limit is %d", op, ErrTooLarge, resp.ContentLength, limit)
+	}
+	out, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, c.transportError(ctx, op, err)
+	}
+	if int64(len(out)) > limit {
+		return nil, fmt.Errorf("sidecar: %s: %w: reply is over %d bytes", op, ErrTooLarge, limit)
+	}
+	return out, nil
+}
+
+func (c *Client) transportError(ctx context.Context, op string, err error) error {
+	if cerr := ctx.Err(); cerr != nil {
+		// Cancelled or timed out; say which instead of the transport's wording.
+		return fmt.Errorf("sidecar: %s: %w", op, cerr)
+	}
+	var ne *net.OpError
+	if errors.As(err, &ne) && ne.Op == "dial" {
+		return fmt.Errorf("%w at %s (start it with `make runtime`): %v", ErrUnavailable, c.base, ne.Err)
+	}
+	return fmt.Errorf("sidecar: %s: %w", op, err)
+}
+
+// replyError turns an error reply into an error. Three statuses carry a
+// meaning the core acts on; the sidecar uses each for nothing else.
+func replyError(op string, status int, raw []byte) error {
+	var w struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	e := &Error{Status: status, Code: "unknown", Message: op + ": reply was not a sidecar error"}
+	if json.Unmarshal(raw, &w) == nil && w.Error.Code != "" {
+		e.Code, e.Message = w.Error.Code, op+": "+w.Error.Message
+	}
+	switch status {
+	case http.StatusConflict:
+		return fmt.Errorf("%w: %w", domain.ErrFingerprint, e)
+	case http.StatusGone:
+		return fmt.Errorf("%w: %w", domain.ErrNotLoaded, e)
+	case http.StatusUnprocessableEntity:
+		return fmt.Errorf("%w: %w", domain.ErrContextSize, e)
+	}
+	return e
+}
