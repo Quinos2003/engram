@@ -518,3 +518,55 @@ the sidecar reports for Qwen2.5-1.5B, where real float32 segments measured
 - The key does not name the codec. **Use one codec per directory.**
 - No eviction, no size cap on the whole store, no cleanup.
 
+## The model runtime (in review)
+
+Everything in this section is PR #4 and is not on `main`.
+
+The runtime is a Python sidecar (`runtime/`, torch and transformers, standard
+library HTTP server bound to 127.0.0.1) and a Go adapter
+(`internal/adapters/outbound/sidecar`) that implements `ports.Runtime` against
+it. The model runs on CPU in float32. The default model is
+`Qwen/Qwen2.5-1.5B-Instruct`.
+
+| Port call | Endpoint | What the sidecar does |
+| --- | --- | --- |
+| `Fingerprint` | `GET /v1/fingerprint` | Reports what its segments depend on. |
+| `Encode` | `POST /v1/encode` | Runs one record after the prefix, keeps the segment under the key, returns it. |
+| `Missing` | `POST /v1/missing` | Says which keys it does not hold. |
+| `Load` | `POST /v1/load` | Takes a stored segment back under a key. |
+| `Generate` | `POST /v1/generate` | Answers from an ordered list of keys, or from a list of texts. Never both. Greedy decoding. |
+
+**Fingerprint.** It covers:
+
+| Field | Value |
+| --- | --- |
+| `model` | The name the sidecar was started with. |
+| `revision` | Commit hash of the weights snapshot, or a SHA-256 of the weight files for a local directory. |
+| `tokenizer` | SHA-256 over the tokenizer files. |
+| `prefix` | SHA-256 over the prefix token IDs and the record terminator. |
+| `dtype` | What the model computed in. |
+| `positions` | `rope:<base>`, with the base read back from the model's own frequencies. |
+| `layers`, `kv_heads`, `head_dim` | The tensor shape. |
+
+The key is a SHA-256 over those fields, each length-prefixed. Go and Python
+compute it the same way and both test suites pin the same test vector. The
+sidecar refuses to start on a model whose position frequencies are not
+standard RoPE, because moving segments would then be wrong.
+
+**Segment cache.** The sidecar holds decoded segments in memory, capped by
+tensor bytes (2 GiB by default), evicting the least recently used. A key
+touched by `missing`, `load` or `encode` is passed over by eviction for 30
+seconds. `generate` takes all its segments in one step or answers "not loaded"
+with the missing indexes, which is what the service's one retry handles. The
+cache does not survive a restart.
+
+**Wire framing.** Tensors cross the process boundary as raw little-endian
+bytes, not JSON. A segment frame is a 60-byte header (magic `EGS1`, dtype,
+layers, KV heads, head dim, tokens, base position, 32-byte fingerprint key)
+followed by K then V for each layer. float32 is the default; float16 is
+available per request and halves the bytes. Full layout:
+[docs/formats.md](docs/formats.md#sidecar-wire-framing).
+
+**Errors the core acts on.** HTTP 409 maps to `ErrFingerprint`, 410 to
+`ErrNotLoaded`, 422 to `ErrContextSize`.
+
