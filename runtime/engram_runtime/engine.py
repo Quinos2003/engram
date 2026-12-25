@@ -6,10 +6,12 @@ Prompt layout, the same for both paths:
     PREFIX  record_1 "\\n"  record_2 "\\n" ...  query QUERY_END
 
 Every piece (the prefix, each record with its newline, the query with its
-end marker) is tokenized on its own and the ids are concatenated, so the
-text path sees exactly the token sequence the segment path represents. A
-record is tokenized together with its newline because the tokenizer merges
-".\n" into one token, as it would in a prompt written as one string.
+end marker) is tokenized on its own and the ids are concatenated, so both
+paths stand for the same token ids in the same order. The attention is not
+the same: in the text path a record attends to every record before it, while
+a segment was computed seeing only the prefix and itself. A record is
+tokenized together with its newline because the tokenizer merges ".\n" into
+one token, as it would in a prompt written as one string.
 """
 
 from __future__ import annotations
@@ -42,6 +44,18 @@ class RequestError(Exception):
         super().__init__(message)
         self.code = code
         self.status = status
+
+
+class TextRejected(RequestError):
+    """A record's text cannot be used. `index` is its place in a list of
+    texts, or -1 for a single record. The caller skips the record."""
+
+    REASONS = ("control_token", "too_many_tokens", "too_many_bytes", "invalid_text")
+
+    def __init__(self, reason: str, message: str, index: int = -1):
+        super().__init__("text_rejected", message, 406)
+        self.reason = reason
+        self.index = index
 
 
 class Cancelled(Exception):
@@ -130,42 +144,112 @@ class Engine:
     def _ids(self, text: str) -> list[int]:
         return self.tok(text, add_special_tokens=False).input_ids
 
-    def user_ids(self, text, what: str, end: str = "") -> list[int]:
-        """Token ids for caller-supplied text followed by `end`. Control
-        tokens are refused so a record cannot close the user turn and speak
-        as the system."""
+    def query_ids(self, text) -> list[int]:
+        """Token ids for the query and the end of the user turn. A bad query
+        is the caller's mistake, so it is a plain bad request."""
         if not isinstance(text, str):
-            raise RequestError("bad_request", f"{what} must be a string")
+            raise RequestError("bad_request", "query must be a string")
+        try:
+            size = len(text.encode())
+        except UnicodeEncodeError:
+            raise RequestError("bad_text", "query is not valid Unicode text") from None
         if not text.strip():
-            raise RequestError("bad_request", f"{what} is empty")
-        if len(text.encode()) > self.limits.max_text_bytes:
+            raise RequestError("bad_request", "query is empty")
+        if size > self.limits.max_text_bytes:
             raise RequestError(
-                "too_large", f"{what} is over {self.limits.max_text_bytes} bytes", 413)
-        ids = self._ids(text + end)
+                "too_large", f"query is over {self.limits.max_text_bytes} bytes", 413)
+        ids = self._ids(text)
         if self._forbidden.intersection(ids):
-            raise RequestError("bad_text", f"{what} contains a model control token")
-        return ids
+            raise RequestError("bad_text", "query contains a model control token")
+        return ids + self.query_end_ids
 
-    def record_ids(self, text) -> list[int]:
-        ids = self.user_ids(text, "record text", RECORD_END)
+    def record_ids(self, text, index: int = -1) -> list[int]:
+        """Token ids for one record and its newline. Text that cannot be
+        used raises TextRejected, so one bad record can be skipped instead of
+        failing every read. Control tokens are refused so a record cannot
+        close the user turn and speak as the system."""
+        if not isinstance(text, str):
+            raise RequestError("bad_request", "record text must be a string")
+        try:
+            size = len(text.encode())
+        except UnicodeEncodeError:  # a lone surrogate, e.g. JSON "\ud800"
+            raise TextRejected("invalid_text", "record is not valid Unicode text", index) from None
+        if not text.strip():
+            raise TextRejected("invalid_text", "record is empty", index)
+        if size > self.limits.max_text_bytes:
+            raise TextRejected(
+                "too_many_bytes",
+                f"record is {size} bytes, limit is {self.limits.max_text_bytes}", index)
+        ids = self._ids(text + RECORD_END)
+        if self._forbidden.intersection(ids):
+            raise TextRejected("control_token", "record contains a model control token", index)
         if len(ids) > self.limits.max_record_tokens:
-            raise RequestError(
-                "too_large",
-                f"record is {len(ids)} tokens, limit is {self.limits.max_record_tokens}", 413)
+            raise TextRejected(
+                "too_many_tokens",
+                f"record is {len(ids)} tokens, limit is {self.limits.max_record_tokens}", index)
         return ids
 
-    def _budget(self, prompt_tokens: int, max_tokens) -> int:
+    def _max_tokens(self, max_tokens) -> int:
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
             raise RequestError("bad_request", "max_tokens must be a positive integer")
         if max_tokens > self.limits.max_new_tokens:
             raise RequestError(
                 "too_large", f"max_tokens is over {self.limits.max_new_tokens}", 413)
+        return max_tokens
+
+    def _fits(self, prompt_tokens: int, max_tokens: int) -> None:
         if prompt_tokens + max_tokens > self.max_positions:
             raise RequestError(
                 "context_size",
-                f"prompt of {prompt_tokens} tokens plus {max_tokens} new tokens does not fit "
-                f"the window of {self.max_positions}", 422)
-        return max_tokens
+                f"prompt of at least {prompt_tokens} tokens plus {max_tokens} new tokens does "
+                f"not fit the window of {self.max_positions}", 422)
+
+    def limit_context(self, tokens: int) -> None:
+        """Lower the context limit, e.g. to what the segment cache can hold."""
+        self.max_positions = min(self.max_positions, tokens)
+
+    @property
+    def bytes_per_token(self) -> int:
+        """Bytes one token of a held segment takes."""
+        return self.shape.layers * 2 * self.shape.kv_heads * self.shape.head_dim * 4
+
+    # Requests are checked in a prepare step that needs no model, so the
+    # server can do it before it takes the model lock.
+
+    def prepare_texts(self, texts, query, max_tokens) -> tuple[list[int], int]:
+        """Validate a text request and return (prompt ids, max_tokens). It
+        stops at the first refused text and as soon as the running total no
+        longer fits the window."""
+        if not isinstance(texts, list):
+            raise RequestError("bad_request", "texts must be a list")
+        if len(texts) > self.limits.max_records:
+            raise RequestError("too_large", f"over {self.limits.max_records} texts", 413)
+        max_tokens = self._max_tokens(max_tokens)
+        q = self.query_ids(query)
+        ids = list(self.prefix_ids)
+        for i, t in enumerate(texts):
+            ids += self.record_ids(t, i)
+            self._fits(len(ids) + len(q), max_tokens)
+        self._fits(len(ids) + len(q), max_tokens)
+        return ids + q, max_tokens
+
+    def prepare_segments(self, segs: list[wire.Segment], query, max_tokens):
+        """Validate a segment request and return (query ids, prompt token
+        count, max_tokens)."""
+        if len(segs) > self.limits.max_records:
+            raise RequestError("too_large", f"over {self.limits.max_records} segments", 413)
+        base = len(self.prefix_ids)
+        for i, s in enumerate(segs):
+            if s.key != self.key:
+                raise RequestError(
+                    "fingerprint_mismatch", f"segment {i} was built by a different model", 409)
+            if s.base_pos != base:
+                raise RequestError("bad_base_pos", f"segment {i} was not encoded after the prefix")
+        max_tokens = self._max_tokens(max_tokens)
+        q = self.query_ids(query)
+        prompt = base + sum(s.tokens for s in segs) + len(q)
+        self._fits(prompt, max_tokens)
+        return q, prompt, max_tokens
 
     # model
 
@@ -187,10 +271,12 @@ class Engine:
             c.update(k, v, i)
         return c
 
-    @torch.inference_mode()
     def encode(self, text) -> wire.Segment:
         """Encode one record after the shared prefix and keep only its own KV."""
-        ids = self.record_ids(text)
+        return self.encode_ids(self.record_ids(text))
+
+    @torch.inference_mode()
+    def encode_ids(self, ids: list[int]) -> wire.Segment:
         base = len(self.prefix_ids)
         out = self._forward(ids, base, self._cache(self._prefix))
         keys, values = [], []
@@ -245,20 +331,16 @@ class Engine:
             "total_ns": time.perf_counter_ns() - started,
         }
 
-    @torch.inference_mode()
     def generate_segments(self, segs: list[wire.Segment], query, max_tokens,
                           started: int | None = None,
                           cancelled: Callable[[], bool] = lambda: False) -> dict:
         started = started or time.perf_counter_ns()
-        if len(segs) > self.limits.max_records:
-            raise RequestError("too_large", f"over {self.limits.max_records} segments", 413)
-        for i, s in enumerate(segs):
-            if s.key != self.key:
-                raise RequestError(
-                    "fingerprint_mismatch", f"segment {i} was built by a different model", 409)
-        q = self.user_ids(query, "query") + self.query_end_ids
-        prompt = len(self.prefix_ids) + sum(s.tokens for s in segs) + len(q)
-        max_tokens = self._budget(prompt, max_tokens)
+        q, prompt, max_tokens = self.prepare_segments(segs, query, max_tokens)
+        return self.run_segments(segs, q, prompt, max_tokens, started, cancelled)
+
+    @torch.inference_mode()
+    def run_segments(self, segs, q: list[int], prompt: int, max_tokens: int, started: int,
+                     cancelled: Callable[[], bool] = lambda: False) -> dict:
         t = time.perf_counter_ns()
         kvs, pos = self.compose(segs)
         cache = self._cache(kvs)
@@ -267,25 +349,24 @@ class Engine:
         res.update(context_tokens=prompt, compose_ns=compose_ns, mode="segments")
         return res
 
-    @torch.inference_mode()
     def generate_texts(self, texts, query, max_tokens,
                        started: int | None = None,
                        cancelled: Callable[[], bool] = lambda: False) -> dict:
         started = started or time.perf_counter_ns()
-        if not isinstance(texts, list):
-            raise RequestError("bad_request", "texts must be a list")
-        if len(texts) > self.limits.max_records:
-            raise RequestError("too_large", f"over {self.limits.max_records} texts", 413)
-        ids = self.prompt_ids(texts, query)
-        max_tokens = self._budget(len(ids), max_tokens)
+        ids, max_tokens = self.prepare_texts(texts, query, max_tokens)
+        return self.run_texts(ids, max_tokens, started, cancelled)
+
+    @torch.inference_mode()
+    def run_texts(self, ids: list[int], max_tokens: int, started: int,
+                  cancelled: Callable[[], bool] = lambda: False) -> dict:
         res = self._decode(None, 0, ids, max_tokens, started, cancelled)
         res.update(context_tokens=len(ids), compose_ns=0, mode="texts")
         return res
 
     def prompt_ids(self, texts: list, query) -> list[int]:
-        """The full prompt as token ids: what the text path runs and what the
-        segment path stands for."""
+        """The full prompt as token ids: what the text path runs, and the
+        tokens the segment path stands for."""
         ids = list(self.prefix_ids)
-        for t in texts:
-            ids += self.record_ids(t)
-        return ids + self.user_ids(query, "query") + self.query_end_ids
+        for i, t in enumerate(texts):
+            ids += self.record_ids(t, i)
+        return ids + self.query_ids(query)

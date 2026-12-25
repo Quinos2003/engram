@@ -40,7 +40,7 @@ def test_shifting_a_whole_cache_leaves_logits_unchanged(engine):
     """The model only sees relative positions, so moving every cached key and
     the query by the same amount must give the same logits."""
     ctx = engine.prompt_ids(["Record 1: Asha's account limit is 4200 rupees."], "x")
-    q = engine.user_ids("What is Asha's account limit?", "query") + engine.query_end_ids
+    q = engine.query_ids("What is Asha's account limit?")
     ctx = ctx[: -len(engine.query_end_ids) - 1]  # prefix and record only
     with torch.inference_mode():
         plain = engine._forward(ctx + q, 0, None).logits[0, -1]
