@@ -74,6 +74,7 @@ class Runner:
         self.P = len(self.eng.prefix_ids)
         self.prefix = self.eng._prefix
         self.stop = self.eng._stop
+        self._ext: dict = {}  # KV of longer shared prefixes, by their extra tokens
 
     # pieces
 
@@ -90,7 +91,7 @@ class Runner:
         cos, sin = self.m.rotary_emb(torch.zeros(1), pos)
         return cos[:, None], sin[:, None]
 
-    def block(self, l: int, h, cos, sin, put, mask):
+    def block(self, l: int, h, cos, sin, put, mask, tap=None):
         """One decoder layer. `put(l, k, v)` stores the new keys and values
         and returns the K and V to attend over. `mask` is None, a bool
         [T, S] (True = may attend) or a float [T, S] added to the scores."""
@@ -111,6 +112,11 @@ class Runner:
         m = mask
         if m is not None and self.g > 1:
             m = m.repeat(self.g, 1)
+        if tap is not None:
+            # attention of the last new token, averaged over heads: [S]
+            last = q[0, :, t - 1::t]  # [nkv, g, D]
+            w = torch.softmax(last @ K[0].transpose(1, 2) * self.D ** -0.5, -1)
+            tap(l, w.mean((0, 1)))
         o = F.scaled_dot_product_attention(q, K, V, attn_mask=m)
         o = o.reshape(b, self.nh, t, self.D).transpose(1, 2).reshape(b, t, -1)
         h = h + a.o_proj(o)
@@ -122,7 +128,8 @@ class Runner:
     # running tokens against a state
 
     @torch.inference_mode()
-    def append(self, st: State, ids=None, h=None, lo=0, hi=None, mask=None, keep=None):
+    def append(self, st: State, ids=None, h=None, lo=0, hi=None, mask=None, keep=None,
+               tap=None):
         """Run new tokens after the state's n tokens through layers [lo, hi),
         appending their KV. Give `ids`, or `h` (hidden states entering layer
         lo). Returns the hidden states leaving layer hi-1; with `keep`, a
@@ -146,7 +153,7 @@ class Runner:
         for l in range(lo, hi):
             if keep is not None and l in keep:
                 kept[l] = h.clone()
-            h = self.block(l, h, cos, sin, put, mask)
+            h = self.block(l, h, cos, sin, put, mask, tap)
         if hi == self.L:
             st.n = n + t
         return (h, kept) if keep is not None else h
@@ -298,6 +305,16 @@ class Runner:
         return [self.tok.decode(o, skip_special_tokens=True) for o in out]
 
     @torch.inference_mode()
+    def attention(self, st: State, q_ids: list[int]) -> torch.Tensor:
+        """Attention from the last question token to every context slot,
+        averaged over heads: [layers, st.n]."""
+        n0 = st.n
+        rows = []
+        self.append(st, q_ids, tap=lambda l, w: rows.append(w[:n0].clone()))
+        st.n = n0
+        return torch.stack(rows)
+
+    @torch.inference_mode()
     def first_logits(self, st: State, q_ids: list[int]):
         n0 = st.n
         h = self.append(st, q_ids)
@@ -320,13 +337,14 @@ class Runner:
 
     @torch.inference_mode()
     def encode(self, rec_ids: list[list[int]], before: list[list[int]] | None = None,
-               keep: tuple[int, ...] = (), batch: int = 64):
+               keep: tuple[int, ...] = (), batch: int = 64, after: list[int] | None = None):
         """Encode each record on its own after the prefix (and after
         `before[i]` when given), keeping only the record's own KV. Returns a
         list of segments {k, v: per-layer [kv_heads, T, D], base, n, h} where
         h holds the hidden states entering the layers in `keep`. Records
         without a `before` run as a right-padded batch; padding comes after
-        a record's tokens, so it cannot change them."""
+        a record's tokens, so it cannot change them. `after` is one fixed
+        token sequence that every record follows: a longer shared prefix."""
 
         def cut(st, row, base, n, kept):
             return {
@@ -346,6 +364,15 @@ class Runner:
                 _, kept = self.append(st, ids, keep=set(keep))
                 segs.append(cut(st, 0, base, len(ids), kept))
             return segs
+        pre = self.prefix
+        if after:
+            key = tuple(after)
+            if key not in self._ext:
+                st = self.prefix_state(len(after))
+                self.append(st, after)
+                self._ext[key] = [(k.clone(), v.clone()) for k, v in st.kvs()]
+            pre = self._ext[key]
+        base = pre[0][0].shape[2]
         for lo in range(0, len(rec_ids), batch):
             part = rec_ids[lo:lo + batch]
             width = max(len(x) for x in part)
@@ -353,10 +380,10 @@ class Runner:
             for j, x in enumerate(part):
                 ids[j, : len(x)] = torch.tensor(x)
             st = State.of([(k.expand(len(part), -1, -1, -1), v.expand(len(part), -1, -1, -1))
-                           for k, v in self.prefix], width)
+                           for k, v in pre], width)
             _, kept = self.append(st, ids, keep=set(keep))
             for j, x in enumerate(part):
-                segs.append(cut(st, j, self.P, len(x), kept))
+                segs.append(cut(st, j, base, len(x), kept))
         return segs
 
     def compose(self, segs, room=ROOM, layers=None) -> State:

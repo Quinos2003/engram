@@ -5,8 +5,10 @@
    segments equal Engine.encode.
 3. One record composed equals the text path.
 4. Rewriting every record token of a composed context gives the text path.
-5. A composed context equals the plain prompt with attention between
-   records masked out.
+5. Not a check, a measurement: a composed context is not the plain prompt
+   with attention between records masked out. Each record was computed
+   right after the prefix, not at its final distance from it, and rotating
+   the keys afterwards does not undo that. Prints how far apart they are.
 """
 
 import sys
@@ -66,9 +68,9 @@ def main(name):
 
 
 def block_diagonal(name):
-    """Composition should equal the plain prompt with attention between
-    records switched off: same tokens, same positions, each record seeing
-    only the prefix and itself."""
+    """Distance between a composed context and the plain prompt with
+    attention between records switched off (same tokens, same positions,
+    each record seeing only the prefix and itself)."""
     import data
     from harness import SEED
     from methods import Cx
@@ -85,8 +87,7 @@ def block_diagonal(name):
     r.append(st, cx.flat, mask=mask)
     d = max((x[:, :, :st.n] - y[:, :, :st.n]).abs().max().item()
             for x, y in zip(st.k + st.v, comp.k + comp.v))
-    print(f"{name} composed vs masked prompt max |dKV| {d:.2e}")
-    assert d < 1e-3
+    print(f"{name} composed vs masked prompt max |dKV| {d:.2e} (not expected to be zero)")
 
 
 if __name__ == "__main__":
