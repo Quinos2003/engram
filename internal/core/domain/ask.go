@@ -27,8 +27,16 @@ type Answer struct {
 	Text          string
 	AsOf          Seq
 	Records       []RecordID // records used, in context order
+	Skipped       []Skip     // live records left out because the runtime refused them
 	Rebuilt       int        // segments that had to be built for this read
 	ContextTokens int
 	FirstToken    time.Duration
 	Total         time.Duration
+}
+
+// Skip names a record a read left out and why.
+type Skip struct {
+	ID     RecordID
+	Seq    Seq
+	Reason string
 }
