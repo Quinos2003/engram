@@ -97,7 +97,7 @@ func (s *Service) Ask(ctx context.Context, req domain.AskRequest) (domain.Answer
 	gen := ports.GenerateRequest{Query: req.Query, MaxTokens: max}
 	ans := domain.Answer{AsOf: at}
 	if req.Mode == domain.ModeText {
-		out, used, skipped, err := s.generateText(ctx, gen, recs)
+		out, used, skipped, err := s.generateText(ctx, gen, recs, req)
 		if err != nil {
 			return domain.Answer{}, err
 		}
@@ -130,6 +130,9 @@ func (s *Service) Ask(ctx context.Context, req domain.AskRequest) (domain.Answer
 		if len(refused) > 0 {
 			ans.Skipped = append(ans.Skipped, refused...)
 			gen.Segments = without(gen.Segments, refused)
+			if err := mayContinue(req, ans.Skipped, len(gen.Segments)); err != nil {
+				return domain.Answer{}, err
+			}
 		}
 		out, err = s.rt.Generate(ctx, gen)
 		if err == nil {
@@ -168,10 +171,23 @@ func without(keys []domain.SegmentKey, skipped []domain.Skip) []domain.SegmentKe
 	return out
 }
 
-// generateText runs the text baseline. A text the runtime refuses is left
-// out and the request is sent again, so one bad record cannot fail a read.
-// Each pass removes one record, so it ends.
-func (s *Service) generateText(ctx context.Context, gen ports.GenerateRequest, recs []domain.Record) (ports.Generation, []domain.Record, []domain.Skip, error) {
+// mayContinue decides whether a read can go on without the records the
+// runtime refused. It cannot when the caller named records, asked for a
+// strict read, or nothing is left to answer from.
+func mayContinue(req domain.AskRequest, skipped []domain.Skip, left int) error {
+	if len(skipped) == 0 {
+		return nil
+	}
+	if req.Strict || len(req.IDs) > 0 || left == 0 {
+		return &domain.SkippedError{Skipped: skipped}
+	}
+	return nil
+}
+
+// generateText runs the text baseline. Texts the runtime refuses are left
+// out and the request is sent again, so one bad record cannot fail a read
+// over all live records. Each pass removes at least one record, so it ends.
+func (s *Service) generateText(ctx context.Context, gen ports.GenerateRequest, recs []domain.Record, req domain.AskRequest) (ports.Generation, []domain.Record, []domain.Skip, error) {
 	used := append([]domain.Record(nil), recs...)
 	var skipped []domain.Skip
 	for {
@@ -184,12 +200,28 @@ func (s *Service) generateText(ctx context.Context, gen ports.GenerateRequest, r
 			return out, used, skipped, nil
 		}
 		var rej *domain.RejectedError
-		if !errors.As(err, &rej) || rej.Index < 0 || rej.Index >= len(used) {
+		if !errors.As(err, &rej) || len(rej.Items) == 0 {
 			return ports.Generation{}, nil, nil, err
 		}
-		r := used[rej.Index]
-		skipped = append(skipped, domain.Skip{ID: r.ID, Seq: r.Seq, Reason: rej.Reason})
-		used = append(used[:rej.Index:rej.Index], used[rej.Index+1:]...)
+		drop := make(map[int]string, len(rej.Items))
+		for _, it := range rej.Items {
+			if it.Index < 0 || it.Index >= len(used) {
+				return ports.Generation{}, nil, nil, err
+			}
+			drop[it.Index] = it.Reason
+		}
+		kept := used[:0:0]
+		for i, r := range used {
+			if reason, bad := drop[i]; bad {
+				skipped = append(skipped, domain.Skip{ID: r.ID, Seq: r.Seq, Reason: reason})
+				continue
+			}
+			kept = append(kept, r)
+		}
+		used = kept
+		if err := mayContinue(req, skipped, len(used)); err != nil {
+			return ports.Generation{}, nil, nil, err
+		}
 	}
 }
 
@@ -220,7 +252,11 @@ func (s *Service) ensure(ctx context.Context, keys []domain.SegmentKey, recs map
 		rebuilt, err := s.provide(ctx, k, r, fp)
 		var rej *domain.RejectedError
 		if errors.As(err, &rej) {
-			refused = append(refused, domain.Skip{ID: r.ID, Seq: r.Seq, Reason: rej.Reason})
+			reason := "refused"
+			if len(rej.Items) > 0 {
+				reason = rej.Items[0].Reason
+			}
+			refused = append(refused, domain.Skip{ID: r.ID, Seq: r.Seq, Reason: reason})
 			continue
 		}
 		if err != nil {
