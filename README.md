@@ -223,3 +223,223 @@ Rules:
 - The merged adapters use only the standard library and the core. `go.mod` has
   no dependencies.
 
+## Flows
+
+Flows 1 to 6 describe `internal/core/service` on `main`. In the diagrams,
+"Runtime" is the `ports.Runtime` port; the only implementation is the sidecar
+in PR #4.
+
+### 1. Put
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant S as Service
+    participant L as Record log
+    C->>S: Put(id, text)
+    S->>S: refuse empty id or empty text
+    S->>L: Append(id, text)
+    L->>L: take next sequence
+    L->>L: write WAL entry and fsync
+    L->>L: insert into memtable
+    L-->>S: sequence
+    S-->>C: sequence
+```
+
+A put does not touch the model. The segment is built by the first read that
+needs it. PR #5 adds two more write-time checks: valid UTF-8 and at most
+64 KiB of text.
+
+### 2. Ask with segments
+
+This is the default mode.
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant S as Service
+    participant L as Record log
+    participant R as Runtime
+    C->>S: Ask(query, as-of, ids)
+    S->>L: LastSeq
+    S->>S: resolve as-of, zero means now
+    S->>L: Scan(as-of), or Get per id
+    L-->>S: live records
+    S->>R: Fingerprint
+    R-->>S: fingerprint
+    S->>S: one key per record: id, seq, fingerprint
+    S->>R: Missing(keys)
+    R-->>S: keys it does not hold
+    Note over S,R: provide each missing segment, see next diagram
+    S->>R: Generate(keys in order, query)
+    alt runtime evicted a segment
+        R-->>S: ErrNotLoaded
+        Note over S,R: run Missing, provide and Generate once more
+    end
+    R-->>S: text and timings
+    S-->>C: answer, records used, segments rebuilt
+```
+
+How one missing segment is provided:
+
+```mermaid
+flowchart TD
+    A["Runtime lacks segment K"] --> B{"Segment store has K?"}
+    B -- "yes" --> C{"Decodes, fingerprint matches, sizes valid?"}
+    B -- "not found" --> E
+    B -- "other error" --> X["Fail the read"]
+    C -- "yes" --> D["Runtime.Load: runtime now holds K"]
+    C -- "no" --> E["Runtime.Encode from the record text"]
+    E --> F{"Fingerprint matches, sizes valid?"}
+    F -- "no" --> X
+    F -- "yes" --> G["Codec.Encode, then SegmentStore.Put"]
+    G --> H["Runtime holds K. Count one rebuild"]
+```
+
+Steps:
+
+1. Resolve the as-of. Zero means the latest sequence. A sequence the store has
+   not reached is an error.
+2. Pick the records. With IDs, keep the caller's order and fail if one is not
+   live. Without, take every live record in ID order.
+3. Check every record the log returned is live at the as-of. A deleted or
+   future version never reaches the model, even if the log has a bug.
+4. Ask the runtime for its fingerprint and build one segment key per record.
+5. Ask the runtime which keys it lacks. It keeps decoded segments in its own
+   memory, so a segment it already holds costs nothing.
+6. For each key it lacks, load from the segment store, or build from text if
+   the stored copy is missing, corrupt, or from another model.
+7. Generate. If the runtime evicted a segment between steps 5 and 7, repeat
+   steps 5 to 7 once. A second failure is an error.
+
+In PR #5, a record the runtime refuses to encode is left out and listed in the
+answer instead of failing the read.
+
+### 3. Ask with text (the baseline)
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant S as Service
+    participant L as Record log
+    participant R as Runtime
+    C->>S: Ask(query, mode text)
+    S->>L: LastSeq, then Scan or Get
+    L-->>S: live records
+    S->>R: Generate(record texts in order, query)
+    R->>R: run the whole prompt from scratch
+    R-->>S: text and timings
+    S-->>C: answer
+```
+
+Same record selection, no segments. The model reads every token. This is the
+path the segment path is measured against, and the sidecar builds both from
+the same token IDs.
+
+### 4. Update, then an as-of read
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant S as Service
+    participant L as Record log
+    participant R as Runtime
+    C->>S: Put(a, "limit 4200")
+    S-->>C: seq 1
+    C->>S: Put(a, "limit 5000")
+    S-->>C: seq 2
+    C->>S: Ask(query), as-of zero
+    S->>L: Get(a, as-of 2)
+    L-->>S: version at seq 2
+    S->>R: Generate with segment a at 2
+    S-->>C: answer from "limit 5000"
+    C->>S: Ask(query, as-of 1)
+    S->>L: Get(a, as-of 1)
+    L-->>S: version at seq 1
+    S->>R: Generate with segment a at 1
+    S-->>C: answer from "limit 4200"
+```
+
+The update wrote a second version. Both segments exist once each has been
+read, and neither was changed by the other.
+
+### 5. Delete
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant S as Service
+    participant L as Record log
+    C->>S: Delete(id)
+    S->>L: LastSeq
+    S->>L: Get(id, last)
+    alt not live
+        L-->>S: ErrNotFound
+        S-->>C: ErrNotFound
+    else live
+        S->>L: Append(id, tombstone)
+        L-->>S: sequence
+        S-->>C: sequence
+    end
+```
+
+- Reads at or after the tombstone's sequence do not see the record.
+- Reads before it still do.
+- No segment is removed. The `SegmentStore` port has a `Delete`, but the
+  service does not call it, because an as-of read may still need the segment.
+
+### 6. The model changes
+
+```mermaid
+flowchart TD
+    A["Model, weights, tokenizer, prefix, dtype or position scheme changes"] --> B["Runtime reports a new fingerprint"]
+    B --> C["Every segment key changes: id, seq, new fingerprint key"]
+    C --> D["Runtime holds none of the new keys"]
+    D --> E["Segment store has no file under the new keys"]
+    E --> F["Each segment is built from the record text and stored"]
+    F --> G["Segments of the old model stay on disk, unused"]
+```
+
+Nothing has to notice the change or migrate anything. The fingerprint is part
+of the segment key, so an old segment is simply never asked for. A stored blob
+also carries its full fingerprint, and the service compares it before use, so a
+mislabelled file is rebuilt and not served. Nothing cleans up the old model's
+segments.
+
+### 7. Crash recovery of the record log
+
+```mermaid
+flowchart TD
+    A["Open: take the directory lock"] --> B["Remove *.tmp files"]
+    B --> C["Read MANIFEST"]
+    C --> D["Remove tables and WALs the manifest does not name"]
+    D --> E["Open each table: check header, footer, bloom filter, index"]
+    E --> F["Scan the live WAL"]
+    F --> G{"How does the WAL end?"}
+    G -- "cleanly" --> K
+    G -- "last entry stops short of its length" --> H["Cut it off"]
+    G -- "all zero bytes" --> I["Cut it off and report it"]
+    G -- "anything else" --> J{"RecoverTornTail set and no intact entry after the damage?"}
+    J -- "no" --> X["Fail with ErrCorrupt"]
+    J -- "yes" --> S["Save the tail to a .torn file, cut it off, report it"]
+    H --> K["Replay entries into the memtable"]
+    I --> K
+    S --> K
+    K --> L{"Does the WAL continue at the tables' last sequence plus 1?"}
+    L -- "no" --> X
+    L -- "yes" --> M["Ready. Last sequence is recovered"]
+```
+
+Why a crash at any point is safe:
+
+- The manifest is the only record of which files are live. Replacing it is the
+  commit point of a flush and of a merge.
+- A file is durable under its final name before a manifest names it, and is
+  deleted only after a manifest that no longer names it is durable.
+- So a crash leaves a manifest whose files are all complete, plus possibly
+  files no manifest names, which open deletes.
+
+A complete final WAL entry with a bad checksum is treated as corruption, not as
+a torn write. The store fails loudly instead of dropping a write it may have
+acknowledged.
+
