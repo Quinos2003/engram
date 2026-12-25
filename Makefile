@@ -1,4 +1,4 @@
-.PHONY: test vet build runtime runtime-venv runtime-test runtime-bench test-integration
+.PHONY: test vet build runtime runtime-venv runtime-test runtime-bench test-integration serve demo test-e2e tokens
 GOPROXY ?= https://proxy.golang.org,direct
 export GOPROXY
 
@@ -26,3 +26,41 @@ runtime-bench: $(VENV)
 # Starts the real sidecar; needs the venv and the model in the local cache.
 test-integration: $(VENV)
 	go test -tags integration -run RealSidecar -v ./internal/adapters/outbound/sidecar
+
+# The store. See README.md.
+#
+# Two bearer tokens, each in a file only you can read, under a directory git
+# ignores. The sidecar token is shared by `make runtime` and `make serve`;
+# the API token by `make serve` and the engram client commands. A token you
+# set yourself (ENGRAM_API_TOKEN, ENGRAM_SIDECAR_TOKEN or their _FILE forms)
+# is used instead of the file.
+TOKEN_DIR ?= .tokens
+API_TOKEN_FILE ?= $(TOKEN_DIR)/api
+SIDECAR_TOKEN_FILE ?= $(TOKEN_DIR)/sidecar
+
+$(API_TOKEN_FILE) $(SIDECAR_TOKEN_FILE):
+	@mkdir -p $(@D) && chmod 700 $(@D)
+	@(umask 077 && openssl rand -hex 32 > $@)
+	@echo "wrote a new token to $@"
+tokens: $(API_TOKEN_FILE) $(SIDECAR_TOKEN_FILE)
+
+bin/engram: FORCE
+	go build -o bin/engram ./cmd/engram
+FORCE:
+
+# Serves on ENGRAM_ADDR (default 127.0.0.1:8766) with data in ENGRAM_DATA_DIR
+# (default ./data). Start the sidecar first with `make runtime`.
+serve: bin/engram tokens
+	@if [ -z "$$ENGRAM_API_TOKEN$$ENGRAM_API_TOKEN_FILE" ]; then export ENGRAM_API_TOKEN_FILE=$(API_TOKEN_FILE); fi; \
+	if [ -z "$$ENGRAM_SIDECAR_TOKEN$$ENGRAM_SIDECAR_TOKEN_FILE" ]; then export ENGRAM_SIDECAR_TOKEN_FILE=$(SIDECAR_TOKEN_FILE); fi; \
+	exec bin/engram serve
+
+# Runs the loop from the README against its own sidecar and server, in a
+# temporary data directory, and stops both. Needs the venv and the model in
+# the local cache.
+demo: bin/engram tokens $(VENV)
+	API_TOKEN_FILE=$(API_TOKEN_FILE) SIDECAR_TOKEN_FILE=$(SIDECAR_TOKEN_FILE) sh scripts/demo.sh
+
+# The same loop as a Go test, through the built binary.
+test-e2e: $(VENV)
+	ENGRAM_E2E=1 go test -count=1 -run EndToEnd -v -timeout 20m ./cmd/engram
