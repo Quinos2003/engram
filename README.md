@@ -722,3 +722,17 @@ Settings are in `runtime/README.md` on that branch.
 Not possible yet. Putting a record and asking a question through one program
 needs the composition root, which is not in the repository.
 
+## Related work
+
+engram has not been compared with any of these. The lines below say how the
+ideas relate, not which is better.
+
+| Work | Relation to engram |
+| --- | --- |
+| [Cartridges at Scale](https://arxiv.org/abs/2606.04557) | Trains one KV cache per document and reports that mixing caches trained in isolation collapses without special training. engram computes its segments with a plain forward pass and trains nothing. |
+| [Where Should a Document Live](https://arxiv.org/abs/2609.17346) | Compares keeping a document in the context, in KV representations, or in parameters. engram is one point in that space: untrained KV representations stored next to the text. |
+| [Positions Are Not Facts](https://arxiv.org/abs/2609.33759) | Studies how to update a KV cache when a fact changes, by masking or recomputing. engram takes the other route: versions are immutable and a read selects among them. |
+| [KV-Repurpose](https://arxiv.org/abs/2610.13060) | A testbed for reusing KV segments that are not a prompt prefix. It reports that naive segment reuse has clear limits in cross-document reasoning, the same kind of problem seen here. |
+| [CacheBlend](https://arxiv.org/abs/2405.16444) | Reuses per-chunk KV caches and recomputes a subset of tokens to restore attention across chunks. engram does no such recomputation today. |
+| [LMCache](https://arxiv.org/abs/2510.09665) | A KV cache layer for serving engines that moves caches out of GPU memory. engram is a record store with versions and as-of reads, not a cache layer for a serving engine. |
+| [kvtc](https://arxiv.org/abs/2511.01815) (ICLR 2026) | Transform coding for KV caches: decorrelation, quantization, entropy coding. engram's `q8` is a much simpler per-channel quantizer. |
