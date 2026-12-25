@@ -166,3 +166,60 @@ A solid arrow means "this read composes that segment". A dotted arrow means
 "built from that version". The tombstone at sequence 4 has no segment. No arrow
 ever changes a segment. Each read is only a different choice among them.
 
+## Architecture
+
+The code is hexagonal: a core that knows nothing about disks, HTTP or Python,
+and adapters around it.
+
+```mermaid
+flowchart TB
+    subgraph inbound["Inbound adapters: not built"]
+        http["HTTP API"]
+        cli["CLI"]
+    end
+    subgraph core["internal/core: standard library only"]
+        store(["port: Store"])
+        svc["service"]
+        dom["domain"]
+        out(["ports: RecordLog, SegmentStore, Codec, Runtime"])
+        store --> svc
+        svc --> dom
+        svc --> out
+    end
+    subgraph outbound["Outbound adapters"]
+        lsm["lsm: record log"]
+        segfs["segfs: segment store"]
+        kvcodec["kvcodec: f32, f16, q8"]
+        sidecar["sidecar: Go client, PR #4"]
+    end
+    py["runtime/: Python sidecar with the model, PR #4"]
+    http --> store
+    cli --> store
+    out --> lsm
+    out --> segfs
+    out --> kvcodec
+    out --> sidecar
+    sidecar -- "HTTP on loopback" --> py
+```
+
+| Package | Role | State |
+| --- | --- | --- |
+| `internal/core/domain` | Records, sequences, segments, fingerprints, the ask request and answer, error values. | Merged |
+| `internal/core/ports` | `Store` (what the core offers) and `RecordLog`, `SegmentStore`, `Codec`, `Runtime` (what it needs). | Merged |
+| `internal/core/service` | Put, delete, get, list and ask, written against the ports. | Merged |
+| `internal/adapters/outbound/lsm` | `RecordLog`: a durable log of record versions. | Merged |
+| `internal/adapters/outbound/segfs` | `SegmentStore`: one file per segment. | Merged |
+| `internal/adapters/outbound/kvcodec` | `Codec`: segment to bytes and back, three encodings. | Merged |
+| `internal/adapters/outbound/sidecar` | `Runtime`: HTTP client for the Python sidecar. | PR #4 |
+| `runtime/` | The Python sidecar that loads the model. | PR #4 |
+| Inbound adapters and the composition root | HTTP API, CLI, and the `main` that builds adapters and passes them to the service. | Not built |
+
+Rules:
+
+- **The core imports only the standard library and itself.**
+  `internal/core/architecture_test.go` parses every file under `internal/core`
+  and fails on any other import.
+- Adapters import the core. The core never imports an adapter.
+- The merged adapters use only the standard library and the core. `go.mod` has
+  no dependencies.
+
