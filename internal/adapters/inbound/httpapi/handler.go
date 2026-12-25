@@ -94,7 +94,7 @@ type problemError struct{ p Problem }
 func (e *problemError) Error() string { return e.p.Message }
 
 func badRequest(code, format string, a ...any) error {
-	return &problemError{Problem{http.StatusBadRequest, code, fmt.Sprintf(format, a...)}}
+	return &problemError{Problem{Status: http.StatusBadRequest, Code: code, Message: fmt.Sprintf(format, a...)}}
 }
 
 // route wraps the handlers of one path: it checks who is calling, picks the
@@ -112,7 +112,7 @@ func (h *handler) route(timeout time.Duration, methods map[string]handlerFunc) h
 			if v := recover(); v != nil {
 				status = http.StatusInternalServerError
 				h.o.Logger.Error("panic in handler", "route", r.Pattern, "panic", fmt.Sprint(v))
-				writeProblem(w, Problem{status, "internal", "internal error"})
+				writeProblem(w, Problem{Status: status, Code: "internal", Message: "internal error"})
 			}
 			// The pattern is logged, not the URL: a URL holds a record ID.
 			h.o.Logger.Info("request", "method", r.Method, "route", r.Pattern, "status", status,
@@ -136,13 +136,13 @@ func (h *handler) route(timeout time.Duration, methods map[string]handlerFunc) h
 			return
 		}
 		if methods == nil {
-			fail(Problem{http.StatusNotFound, "no_route", "no such route"})
+			fail(Problem{Status: http.StatusNotFound, Code: "no_route", Message: "no such route"})
 			return
 		}
 		fn, ok := methods[r.Method]
 		if !ok {
 			w.Header().Set("Allow", strings.Join(allow, ", "))
-			fail(Problem{http.StatusMethodNotAllowed, "method_not_allowed", r.Method + " is not supported on this route"})
+			fail(Problem{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: r.Method + " is not supported on this route"})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
@@ -166,16 +166,15 @@ func (h *handler) route(timeout time.Duration, methods map[string]handlerFunc) h
 // nothing about what exists.
 func (h *handler) checkCaller(r *http.Request) (Problem, bool) {
 	if h.o.LoopbackOnly && !loopbackHostPort(r.Host) {
-		return Problem{http.StatusForbidden, "forbidden_host", "the Host header does not name a loopback address"}, false
+		return Problem{Status: http.StatusForbidden, Code: "forbidden_host", Message: "the Host header does not name a loopback address"}, false
 	}
 	// Browsers set Origin on requests made by a page. No client of this API
 	// is a page, so any Origin is refused, same-origin included.
 	if _, ok := r.Header["Origin"]; ok {
-		return Problem{http.StatusForbidden, "forbidden_origin", "requests with an Origin header are refused"}, false
+		return Problem{Status: http.StatusForbidden, Code: "forbidden_origin", Message: "requests with an Origin header are refused"}, false
 	}
 	if !h.authorized(r) {
-		return Problem{http.StatusUnauthorized, "unauthorized",
-			"send the API token as \"Authorization: Bearer <token>\" (ENGRAM_API_TOKEN)"}, false
+		return Problem{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "send the API token as \"Authorization: Bearer <token>\" (ENGRAM_API_TOKEN)"}, false
 	}
 	return Problem{}, true
 }
@@ -221,7 +220,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeProblem(w http.ResponseWriter, p Problem) {
-	writeJSON(w, p.Status, ErrorReply{Error: ErrorBody{Code: p.Code, Message: p.Message}})
+	writeJSON(w, p.Status, ErrorReply{Error: ErrorBody{Code: p.Code, Message: p.Message, Skipped: p.Skipped}})
 }
 
 // decode reads a JSON body into v. It refuses a body that is not declared
@@ -229,7 +228,7 @@ func writeProblem(w http.ResponseWriter, p Problem) {
 // the first value.
 func (h *handler) decode(r *http.Request, v any) error {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-		return &problemError{Problem{http.StatusUnsupportedMediaType, "bad_content_type", "send the body with Content-Type: application/json"}}
+		return &problemError{Problem{Status: http.StatusUnsupportedMediaType, Code: "bad_content_type", Message: "send the body with Content-Type: application/json"}}
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -275,8 +274,7 @@ func checkID(id string) error {
 func pathID(r *http.Request) (domain.RecordID, error) {
 	seg := strings.TrimPrefix(r.URL.EscapedPath(), "/v1/records/")
 	if seg == "" || strings.Contains(seg, "/") {
-		return "", &problemError{Problem{http.StatusNotFound, "no_route",
-			"no such route; a record id is one path segment, with \"/\" sent as %2F"}}
+		return "", &problemError{Problem{Status: http.StatusNotFound, Code: "no_route", Message: "no such route; a record id is one path segment, with \"/\" sent as %2F"}}
 	}
 	id, err := url.PathUnescape(seg)
 	if err != nil {
@@ -386,6 +384,7 @@ func (h *handler) ask(ctx context.Context, r *http.Request) (any, error) {
 	}
 	ask := domain.AskRequest{
 		Query: req.Query, AsOf: domain.Seq(req.AsOf), Mode: domain.Mode(req.Mode), MaxTokens: req.MaxTokens,
+		Strict: req.Strict,
 	}
 	for _, id := range req.IDs {
 		if err := checkID(id); err != nil {
@@ -418,7 +417,7 @@ func (h *handler) health(ctx context.Context, r *http.Request) (any, error) {
 	return h.o.Admin.Health(ctx), nil
 }
 
-var errNoAdmin = &problemError{Problem{http.StatusNotFound, "no_route", "this server was started without the admin routes"}}
+var errNoAdmin = &problemError{Problem{Status: http.StatusNotFound, Code: "no_route", Message: "this server was started without the admin routes"}}
 
 func (h *handler) stats(ctx context.Context, r *http.Request) (any, error) {
 	if h.o.Admin == nil {

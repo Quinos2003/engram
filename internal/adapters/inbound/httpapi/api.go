@@ -8,7 +8,7 @@
 //	GET    /v1/records/{id}[?as_of=N]  one record
 //	DELETE /v1/records/{id}            writes a tombstone
 //	GET    /v1/records[?as_of=N]       live records, ordered by ID
-//	POST   /v1/ask                     body {"query","as_of","ids","mode","max_tokens"}
+//	POST   /v1/ask                     body {"query","as_of","ids","mode","max_tokens","strict"}
 //	GET    /v1/stats                   counts and sizes
 //	POST   /v1/verify                  checks every block of the record log
 //
@@ -83,6 +83,9 @@ type AskRequest struct {
 	IDs       []string `json:"ids,omitempty"`
 	Mode      string   `json:"mode,omitempty"`
 	MaxTokens int      `json:"max_tokens,omitempty"`
+	// Strict makes the ask fail when the runtime refuses any record,
+	// instead of answering without it.
+	Strict bool `json:"strict,omitempty"`
 }
 
 // AskReply is the answer and what it cost.
@@ -160,6 +163,9 @@ type ErrorReply struct {
 type ErrorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Skipped is set with code "records_refused": the records the runtime
+	// would not take, which is why the ask failed.
+	Skipped []Skipped `json:"skipped,omitempty"`
 }
 
 // Admin is what the process knows beyond ports.Store. The composition root
@@ -176,6 +182,7 @@ type Problem struct {
 	Status  int
 	Code    string
 	Message string
+	Skipped []Skipped
 }
 
 // EscapeID encodes a record ID as one URL path segment. Every byte that is

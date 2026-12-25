@@ -276,7 +276,7 @@ func TestAskPassesEveryField(t *testing.T) {
 	h, f := newAPI(Options{})
 	var a AskReply
 	call(h, "POST", "/v1/ask",
-		`{"query":"what?","as_of":7,"ids":["a","b/c"],"mode":"text","max_tokens":12}`).into(t, &a)
+		`{"query":"what?","as_of":7,"ids":["a","b/c"],"mode":"text","max_tokens":12,"strict":true}`).into(t, &a)
 	want := AskReply{
 		Text: "42", AsOf: 7, Records: []string{"a", "b/c"}, Rebuilt: 1, ContextTokens: 30,
 		Skipped:      []Skipped{},
@@ -286,14 +286,14 @@ func TestAskPassesEveryField(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", a, want)
 	}
 	got := f.asked[0]
-	if got.Query != "what?" || got.AsOf != 7 || got.Mode != domain.ModeText || got.MaxTokens != 12 ||
+	if got.Query != "what?" || !got.Strict || got.AsOf != 7 || got.Mode != domain.ModeText || got.MaxTokens != 12 ||
 		len(got.IDs) != 2 || got.IDs[1] != "b/c" {
 		t.Fatalf("store got %+v", got)
 	}
 
 	call(h, "POST", "/v1/ask", `{"query":"q"}`).into(t, &a)
 	got = f.asked[1]
-	if got.AsOf != 0 || got.IDs != nil || got.Mode != "" || got.MaxTokens != 0 {
+	if got.Strict || got.AsOf != 0 || got.IDs != nil || got.Mode != "" || got.MaxTokens != 0 {
 		t.Fatalf("defaults: store got %+v", got)
 	}
 }
@@ -311,6 +311,7 @@ func TestAskRejectsBadRequests(t *testing.T) {
 		{`{"query":"q","ids":[""]}`, "empty_id"},
 		{`{"query":"q","ids":["` + strings.Repeat("x", MaxIDBytes+1) + `"]}`, "bad_id"},
 		{`{"query":"q","stream":true}`, "bad_json"},
+		{`{"query":"q","strict":"yes"}`, "bad_json"},
 	}
 	for _, tc := range cases {
 		r := call(h, "POST", "/v1/ask", tc.body)
@@ -327,7 +328,7 @@ func TestErrorMapping(t *testing.T) {
 	errAdapter := errors.New("adapter: disk is on fire")
 	classify := func(err error) (Problem, bool) {
 		if errors.Is(err, errAdapter) {
-			return Problem{http.StatusInsufficientStorage, "on_fire", "put it out"}, true
+			return Problem{Status: http.StatusInsufficientStorage, Code: "on_fire", Message: "put it out"}, true
 		}
 		return Problem{}, false
 	}
@@ -344,7 +345,8 @@ func TestErrorMapping(t *testing.T) {
 		{domain.ErrFutureAsOf, 400, "future_as_of", "ahead of the store"},
 		{domain.ErrInvalidText, 400, "invalid_text", "not valid UTF-8"},
 		{fmt.Errorf("%w: 70000 bytes, limit 65536", domain.ErrTextTooLong), 413, "text_too_long", "split it"},
-		{&domain.RejectedError{Index: -1, Reason: "holds a control token"}, 422, "rejected", "control token"},
+		{&domain.RejectedError{Items: []domain.Rejection{{Index: -1, Reason: "holds a control token"}}}, 422, "rejected", "control token"},
+		{&domain.SkippedError{Skipped: []domain.Skip{{ID: "a", Seq: 1, Reason: "r"}}}, 422, "records_refused", "refuses 1 record"},
 		{fmt.Errorf("%w: sidecar says 9000 tokens", domain.ErrContextSize), 422, "context_too_large", "does not fit the model window"},
 		{errAdapter, 507, "on_fire", "put it out"},
 		{fmt.Errorf("wrapped: %w", errAdapter), 507, "on_fire", "put it out"},
@@ -829,5 +831,30 @@ func TestPanicBecomesA500(t *testing.T) {
 	r := call(h, "GET", "/v1/records", "")
 	if r.status != 500 || r.problem(t).Code != "internal" || strings.Contains(r.body, "boom") {
 		t.Fatalf("%d %s", r.status, r.body)
+	}
+}
+
+func TestRefusedRecordsAreListedInTheError(t *testing.T) {
+	h, f := newAPI(Options{})
+	f.err = fmt.Errorf("ask: %w", &domain.SkippedError{Skipped: []domain.Skip{
+		{ID: "bad/one", Seq: 4, Reason: "holds a control token"},
+		{ID: "long", Seq: 9, Reason: "is 2000 tokens, limit 1024"},
+	}})
+	r := call(h, "POST", "/v1/ask", `{"query":"q","ids":["bad/one","long"]}`)
+	p := r.problem(t)
+	if r.status != 422 || p.Code != "records_refused" {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	want := []Skipped{
+		{ID: "bad/one", Seq: 4, Reason: "holds a control token"},
+		{ID: "long", Seq: 9, Reason: "is 2000 tokens, limit 1024"},
+	}
+	if fmt.Sprint(p.Skipped) != fmt.Sprint(want) {
+		t.Fatalf("skipped %+v, want %+v", p.Skipped, want)
+	}
+	// Other errors carry no skipped list.
+	f.err = domain.ErrNotFound
+	if r := call(h, "POST", "/v1/ask", `{"query":"q"}`); strings.Contains(r.body, "skipped") {
+		t.Fatalf("unexpected skipped in %s", r.body)
 	}
 }
