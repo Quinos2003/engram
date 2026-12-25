@@ -125,9 +125,11 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 
+	// ask runs the question twice: with --json first, which is what the
+	// checks read, then in the plain form for the transcript. The second
+	// run finds every segment already held, so its "segments built" is 0.
 	ask := func(args ...string) httpapi.AskReply {
 		t.Helper()
-		cli(0, append([]string{"ask"}, args...)...) // the plain form, for the transcript
 		var a httpapi.AskReply
 		raw := cli(0, append([]string{"ask", "--json"}, args...)...)
 		if err := json.Unmarshal([]byte(raw), &a); err != nil {
@@ -138,6 +140,10 @@ func TestEndToEnd(t *testing.T) {
 		}
 		if len(a.Skipped) != 0 {
 			t.Fatalf("records were skipped: %+v", a.Skipped)
+		}
+		plain := cli(0, append([]string{"ask"}, args...)...)
+		if first, _, _ := strings.Cut(plain, "\n"); first != strings.TrimRight(a.Text, "\n") && !strings.Contains(a.Text, "\n") {
+			t.Fatalf("the plain form answered %q and the JSON form %q", first, a.Text)
 		}
 		return a
 	}
