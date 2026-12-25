@@ -570,3 +570,84 @@ available per request and halves the bytes. Full layout:
 **Errors the core acts on.** HTTP 409 maps to `ErrFingerprint`, 410 to
 `ErrNotLoaded`, 422 to `ErrContextSize`.
 
+## Measured results
+
+Every number here comes from a PR description. None has been reproduced on
+other hardware or by anyone else.
+
+### Time to first token (PR #4)
+
+Qwen2.5-1.5B-Instruct, CPU float32, Apple M4 Pro. Records are one sentence
+each and near duplicates of each other. Times are measured inside the sidecar,
+median of 3 runs (text: 2 runs).
+
+| | 20 records | 200 records |
+| --- | --- | --- |
+| Context tokens | 423 | 4,138 |
+| Text, first token | 561.3 ms | 6,536.6 ms |
+| Segments already held by the sidecar, first token | 121.8 ms (4.61x) | 229.5 ms (28.48x) |
+| Segments loaded over HTTP first, first token | 149.3 ms (3.76x) | 526.1 ms (12.42x) |
+| of which loading | 25.2 ms | 253.6 ms |
+| Building all segments once | 2,886 ms | 21,543 ms |
+| Segment bytes, float32 | 22,250,672 | 235,237,088 |
+| Record text bytes | 1,041 | 10,732 |
+| Bytes per token, float32 / float16 | 57,347 / 28,675 | 57,347 / 28,675 |
+
+Building segments costs more than one text read of the same context (21.5 s
+against 6.5 s at 200 records), so segments pay back after about four reads.
+
+### Known problem: composed segments answer less accurately
+
+**In the same measurement the segment path gave wrong answers.**
+
+| | 20 records (want 1370) | 200 records (want 4700) |
+| --- | --- | --- |
+| Text | `1370`, right | `5218`, wrong |
+| Segments | `1185`, wrong | `The answer is 7667 rupees.`, wrong |
+
+On eight unrelated test records, text was right on 8 of 8 questions and
+segments on 7 of 8. float16 segments gave the same eight answers as float32.
+
+What is known:
+
+- The rotation is not the cause. With a single record, the composed cache
+  matches the plain prompt's logits within 1e-3.
+- With more than one record the two paths compute different things. A segment
+  was encoded after the prefix alone, so its keys and values never attended to
+  the records placed before it. In a plain prompt they would have.
+- Whether that explains all of the gap, and what to do about it, is not known.
+  A study is in progress on a local branch. Nothing is pushed and there are no
+  results.
+
+Until this is resolved, the speed numbers above describe a path that cannot be
+trusted to give the right answer.
+
+### Codec error (PR #2)
+
+Synthetic float32 tensors, 256 tokens. Not measured on real model tensors.
+
+| Codec | 24 x 2 x 64: max abs error | 24 x 2 x 64: RMS error / RMS value | 28 x 2 x 128: max abs error | 28 x 2 x 128: RMS error / RMS value |
+| --- | --- | --- | --- | --- |
+| `f32` | 0 | 0 | 0 | 0 |
+| `f16` | 0.172 | 0.0002 | 0.23 | 0.000205 |
+| `q8` | 0.432 | 0.00346 | 0.482 | 0.00358 |
+
+Shapes are layers x KV heads x head dim. These are numeric errors. Nobody has
+measured whether `q8`, or `f16` on a float32 model, changes what the model
+answers.
+
+### Record log (PR #3)
+
+Apple M4 Pro, 1 KiB records, not tuned.
+
+| Operation | Result |
+| --- | --- |
+| Append with real fsync (macOS `F_FULLFSYNC`) | 3.81 ms |
+| Append with fsync turned off | 14 µs |
+| Get from the memtable | 85 ns |
+| Get from one table, latest | 1.60 µs |
+| Get from one table, random as-of | 1.66 µs |
+| Get across three tables, latest | 1.58 µs |
+| Slowest append during a 120 MiB merge | 5.5 ms |
+| Bytes written to tables per byte of text, 6,000 x 1 KiB records | 5.0 |
+
