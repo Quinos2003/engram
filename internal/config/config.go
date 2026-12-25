@@ -42,8 +42,11 @@ type Config struct {
 	// Addr is where the HTTP API listens.
 	Addr string
 	// AllowRemote permits an Addr that is not a loopback address. The API
-	// has no authentication.
+	// token then crosses the network in clear text.
 	AllowRemote bool
+	// APIToken is the bearer token the HTTP API requires and the CLI sends.
+	// From ENGRAM_API_TOKEN or the file ENGRAM_API_TOKEN_FILE names.
+	APIToken Secret
 	// MaxBodyBytes bounds a request body, and so the text of one record.
 	MaxBodyBytes int64
 	// RequestTimeout bounds every route but ask.
@@ -63,6 +66,10 @@ type Config struct {
 // Sidecar is how to reach the model runtime.
 type Sidecar struct {
 	URL string
+	// Token is the bearer token the sidecar requires. From
+	// ENGRAM_SIDECAR_TOKEN, the variable the sidecar itself reads, or the
+	// file ENGRAM_SIDECAR_TOKEN_FILE names.
+	Token Secret
 	// Timeouts for the short calls (fingerprint, missing, health), the
 	// calls that move one segment (encode, load) and generate.
 	ShortTimeout    time.Duration
@@ -116,7 +123,11 @@ var otherVars = map[string]bool{
 
 // FromEnv builds a Config from environment entries in "NAME=value" form, as
 // os.Environ returns them. A variable that is unset or empty keeps its
-// default. It reports every bad value at once.
+// default. It reads the token files the _FILE variables name. It reports
+// every bad value at once, and never puts a token in an error.
+//
+// The tokens may be unset here: which ones a command needs is its own
+// business. See RequireServe and RequireClient.
 func FromEnv(environ []string) (Config, error) {
 	env := make(map[string]string)
 	for _, kv := range environ {
@@ -149,6 +160,9 @@ func read(p *parser) Config {
 	p.duration("ENGRAM_REQUEST_TIMEOUT", &c.RequestTimeout)
 	p.duration("ENGRAM_ASK_TIMEOUT", &c.AskTimeout)
 	p.duration("ENGRAM_SHUTDOWN_TIMEOUT", &c.ShutdownTimeout)
+
+	p.token("ENGRAM_API_TOKEN", &c.APIToken)
+	p.token("ENGRAM_SIDECAR_TOKEN", &c.Sidecar.Token)
 
 	p.str("ENGRAM_SIDECAR_URL", &c.Sidecar.URL)
 	p.duration("ENGRAM_SIDECAR_SHORT_TIMEOUT", &c.Sidecar.ShortTimeout)
@@ -213,7 +227,7 @@ func (c Config) Validate() error {
 	case !validPort(port):
 		bad("ENGRAM_ADDR has port %q; use a number from 0 to 65535", port)
 	case !IsLoopbackHost(host) && !c.AllowRemote:
-		bad("ENGRAM_ADDR %q is not a loopback address and the API has no authentication; "+
+		bad("ENGRAM_ADDR %q is not a loopback address, and the API token would cross the network in clear text; "+
 			"use 127.0.0.1, or set ENGRAM_ALLOW_REMOTE=1 if you mean it", c.Addr)
 	}
 
@@ -251,6 +265,32 @@ func (c Config) Validate() error {
 		bad("ENGRAM_SEGMENT_MAX_FILE_BYTES is %d; it must not be negative", c.SegmentMaxFileBytes)
 	}
 	return errors.Join(errs...)
+}
+
+// RequireServe checks what only `serve` needs: both tokens.
+func (c Config) RequireServe() error {
+	var errs []error
+	if !c.APIToken.IsSet() {
+		errs = append(errs, errors.New("no API token: set ENGRAM_API_TOKEN, or ENGRAM_API_TOKEN_FILE to a file holding one (`make serve` creates one)"))
+	}
+	if !c.Sidecar.Token.IsSet() {
+		errs = append(errs, errors.New("no sidecar token: set ENGRAM_SIDECAR_TOKEN, or ENGRAM_SIDECAR_TOKEN_FILE to the file `make runtime` writes"))
+	}
+	if c.APIToken.IsSet() && c.APIToken.Reveal() == c.Sidecar.Token.Reveal() {
+		errs = append(errs, errors.New("ENGRAM_API_TOKEN and ENGRAM_SIDECAR_TOKEN are the same; use two tokens, so a client of the API cannot drive the sidecar directly"))
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("config: %w", errors.Join(errs...))
+	}
+	return nil
+}
+
+// RequireClient checks what a command that calls the HTTP API needs.
+func (c Config) RequireClient() error {
+	if !c.APIToken.IsSet() {
+		return errors.New("config: no API token: set ENGRAM_API_TOKEN, or ENGRAM_API_TOKEN_FILE to the file the server was started with")
+	}
+	return nil
 }
 
 // IsLoopbackHost reports whether host names this machine only: "localhost"

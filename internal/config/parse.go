@@ -117,3 +117,16 @@ func parseBytes(s string) (int64, error) {
 	}
 	return n << shift, nil
 }
+
+// token reads name, or the file name_FILE points at. Both names count as
+// known.
+func (p *parser) token(name string, dst *Secret) {
+	value, _ := p.get(name)
+	file, _ := p.get(name + "_FILE")
+	s, err := resolveToken(name, value, file)
+	if err != nil {
+		p.errs = append(p.errs, err)
+		return
+	}
+	*dst = s
+}
