@@ -48,6 +48,13 @@ type Options struct {
 	// framing. A longer zero tail is still cut off, but its report has
 	// ExceedsOneEntry set. Default 1 MiB.
 	ZeroTailLimit int
+	// MaxTables caps the number of tables while background merging is on.
+	// When merges keep failing, every flush adds a table and reads slow
+	// down without limit; at the cap Append returns ErrTooManyTables, which
+	// names the last background error. Compact, or fixing the cause and
+	// reopening, clears it. Default 24 times CompactAt. Negative means no
+	// cap. Ignored when CompactAt is negative.
+	MaxTables int
 	// OnBackgroundError, if set, is called with the error of each failed
 	// background merge. It runs on the store's background goroutine, so it
 	// must not block for long and must not call Close.
@@ -88,6 +95,10 @@ var (
 	ErrClosed = errors.New("lsm: store is closed")
 	// ErrTooLarge is returned by Append for a record over the size limit.
 	ErrTooLarge = errors.New("lsm: record is too large")
+	// ErrTooManyTables is returned by Append when the table count has
+	// reached Options.MaxTables because background merges are failing or
+	// not keeping up.
+	ErrTooManyTables = errors.New("lsm: too many tables")
 )
 
 // DB is the record log. It implements ports.RecordLog.
@@ -134,6 +145,8 @@ type DB struct {
 	bgErr      error // the last failure; cleared only by a merge that succeeds
 	bgFailures int   // failures since the last merge that succeeded
 
+	maxTables int // zero means no cap
+
 	// hookBeforeMergeCommit, if set, runs after a merge has built its table
 	// and before it takes writeMu to commit. Tests use it to interleave a
 	// flush or a crash at that point.
@@ -163,6 +176,12 @@ func Open(dir string, opts Options) (*DB, error) {
 	}
 	if db.tierRun < 2 {
 		db.tierRun = 4
+	}
+	if opts.CompactAt > 0 && opts.MaxTables >= 0 {
+		db.maxTables = opts.MaxTables
+		if db.maxTables == 0 {
+			db.maxTables = 4 * tableCapRuns * opts.CompactAt
+		}
 	}
 	if err := db.recover(); err != nil {
 		db.closeFiles()
@@ -409,6 +428,13 @@ func (db *DB) Append(ctx context.Context, id domain.RecordID, text string, delet
 	defer db.writeMu.Unlock()
 	if err := db.writable(); err != nil {
 		return 0, err
+	}
+	if db.maxTables > 0 && len(db.tables) >= db.maxTables {
+		err := fmt.Errorf("%w: %d tables, the limit is %d", ErrTooManyTables, len(db.tables), db.maxTables)
+		if bgErr := db.BackgroundError(); bgErr != nil {
+			return 0, fmt.Errorf("%w; background merges are failing: %w", err, bgErr)
+		}
+		return 0, fmt.Errorf("%w; background merges are not keeping up", err)
 	}
 	e := entry{id: string(id), seq: db.lastSeq + 1, deleted: deleted, text: text}
 	if err := db.wal.append(e); err != nil {

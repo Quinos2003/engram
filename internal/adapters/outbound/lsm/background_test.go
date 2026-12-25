@@ -122,3 +122,77 @@ func TestBackgroundErrorCallbackFromGoroutine(t *testing.T) {
 		t.Fatalf("count %d, error %v", db.BackgroundFailures(), db.BackgroundError())
 	}
 }
+
+// When merges keep failing, tables pile up. At the cap Append refuses and
+// names the background error. A merge that works lifts the cap.
+func TestAppendRefusesAtTableCap(t *testing.T) {
+	m := newMergeFailer()
+	dir := t.TempDir()
+	db := openTest(t, dir, Options{CompactAt: -1, FS: m.fsys})
+	ref := &refLog{}
+	db.tierRun = 2
+	db.maxTables = 5 // what Options.MaxTables sets when background merging is on
+	m.on.Store(true)
+	for len(db.tables) < 5 {
+		addTable(t, db, ref, m)
+		db.backgroundPass() // what the background goroutine does after a flush
+	}
+	if db.BackgroundFailures() != 4 { // one table has nothing to merge with
+		t.Fatalf("%d failed merges, want 4", db.BackgroundFailures())
+	}
+
+	_, err := db.Append(bg, "id-0", "one too many", false)
+	if !errors.Is(err, ErrTooManyTables) || !errors.Is(err, errInjected) {
+		t.Fatalf("Append at the cap: %v; want ErrTooManyTables naming the background error", err)
+	}
+	if !strings.Contains(err.Error(), "5 tables") || !strings.Contains(err.Error(), errInjected.Error()) {
+		t.Fatalf("error text does not say what is wrong: %v", err)
+	}
+	if last, _ := db.LastSeq(bg); last != ref.last() {
+		t.Fatalf("a refused append used sequence %d", last)
+	}
+	checkAll(t, db, ref, 1) // reads are unaffected
+
+	// The refusal is not sticky: once a merge gets through, writes resume.
+	m.on.Store(false)
+	if err := db.Compact(); err != nil {
+		t.Fatal(err)
+	}
+	mustAppend(t, db, ref, "id-0", "after the merge", false)
+	checkAll(t, db, ref, 1)
+
+	// Without a background error the message says merges are behind.
+	db.backgroundPass() // nothing to merge; the old error is cleared only by a good background merge
+	db.bgMu.Lock()
+	db.bgErr, db.bgFailures = nil, 0
+	db.bgMu.Unlock()
+	db.maxTables = 1
+	if _, err := db.Append(bg, "id-0", "x", false); !errors.Is(err, ErrTooManyTables) || !strings.Contains(err.Error(), "not keeping up") {
+		t.Fatalf("Append at the cap with no background error: %v", err)
+	}
+}
+
+func TestTableCapDefaults(t *testing.T) {
+	cases := []struct {
+		opts Options
+		want int
+	}{
+		{Options{}, 4 * tableCapRuns * 4},             // default CompactAt 4
+		{Options{CompactAt: 6}, 4 * tableCapRuns * 6}, // scales with the merge width
+		{Options{MaxTables: 7}, 7},                    // set by the caller
+		{Options{MaxTables: -1}, 0},                   // turned off
+		{Options{CompactAt: -1}, 0},                   // no background merging, no cap
+		{Options{CompactAt: -1, MaxTables: 7}, 0},     // still none
+	}
+	for _, c := range cases {
+		db := openTest(t, t.TempDir(), c.opts)
+		if db.maxTables != c.want {
+			t.Errorf("%+v: cap %d, want %d", c.opts, db.maxTables, c.want)
+		}
+		db.Close()
+	}
+	// The default cap is well above where the merge policy keeps the count.
+	if 4*tableCapRuns*4 <= tableCapRuns*4+1 {
+		t.Fatal("default cap is inside the policy's normal range")
+	}
+}
