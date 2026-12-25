@@ -675,3 +675,50 @@ Apple M4 Pro, 1 KiB records, not tuned.
 - No selection of relevant records. A read uses the IDs you give it or every
   live record, and the whole context must fit the model window.
 
+## Running it
+
+You need Go 1.27 on macOS or Linux.
+
+### On `main`
+
+```sh
+make build   # go build ./...
+make vet     # go vet ./...
+make test    # go test -race ./...  (the lsm package is the slow one, up to a minute)
+```
+
+Optional measurements:
+
+```sh
+# codec size, speed and error table
+KVCODEC_TABLE=1 go test -run TestTable -v ./internal/adapters/outbound/kvcodec
+
+# record log benchmarks
+go test -run xxx -bench . -benchtime 2s ./internal/adapters/outbound/lsm
+
+# fuzz the segment decoder
+go test -fuzz FuzzDecode -fuzztime 60s ./internal/adapters/outbound/kvcodec
+```
+
+There is nothing to start on `main`: no binary, no server.
+
+### With PR #4 (model runtime)
+
+Check out `feat/runtime`. You also need Python 3.11 or later, `uv`, and the
+model in the local Hugging Face cache.
+
+```sh
+make runtime-venv      # once: creates runtime/.venv
+make runtime           # serves on http://127.0.0.1:8765
+make runtime-test      # Python tests; model tests skip if the model is not cached
+make test-integration  # Go adapter against the real sidecar
+make runtime-bench     # the time-to-first-token table above
+```
+
+Settings are in `runtime/README.md` on that branch.
+
+### End to end
+
+Not possible yet. Putting a record and asking a question through one program
+needs the composition root, which is not in the repository.
+
