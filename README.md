@@ -55,7 +55,7 @@ Last updated 2026-12-25.
 | Segment store on a directory | `internal/adapters/outbound/segfs` | Merged (PR #2) |
 | Record log, an LSM storage engine | `internal/adapters/outbound/lsm` | Merged (PR #3) |
 | Model runtime: Python sidecar and Go adapter | `runtime/`, `internal/adapters/outbound/sidecar` | In review (PR #4) |
-| Skip records the runtime refuses, write-time text checks | `internal/core` | In review (PR #5) |
+| Skip records the runtime refuses, write-time text checks | `internal/core` | Merged (PR #5) |
 | Composition root, HTTP API, CLI | none | In progress on a local branch (`feat/app`). Not pushed, no PR. |
 | Study of why composed segments answer worse | none | In progress on a local branch (`feat/compose`). Not pushed, no PR, no results. |
 | Retention (dropping old versions and their segments) | none | Not built |
@@ -247,8 +247,8 @@ sequenceDiagram
 ```
 
 A put does not touch the model. The segment is built by the first read that
-needs it. PR #5 adds two more write-time checks: valid UTF-8 and at most
-64 KiB of text.
+needs it. A put refuses text that is empty or only whitespace, not valid
+UTF-8, or over 64 KiB.
 
 ### 2. Ask with segments
 
@@ -312,8 +312,10 @@ Steps:
 7. Generate. If the runtime evicted a segment between steps 5 and 7, repeat
    steps 5 to 7 once. A second failure is an error.
 
-In PR #5, a record the runtime refuses to encode is left out and listed in the
-answer instead of failing the read.
+A record the runtime refuses to encode, for example one holding a control
+token, is left out and listed in the answer as skipped. The read fails with
+the list of refused records instead when the caller named the records, asked
+for a strict read, or no record is left to answer from.
 
 ### 3. Ask with text (the baseline)
 
