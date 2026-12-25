@@ -110,7 +110,9 @@ newline, then the question.
 4. Values carry no position. They are used as stored.
 
 Moving keys this way is exact up to float rounding. Shifting a whole cache by
-37 positions changed the output logits by 6e-05 (measured in PR #4).
+37 positions leaves the output logits unchanged within 1e-3, which is the bound
+the runtime's rotation test asserts (PR #4). An early spike on the 0.5B model
+measured a difference of about 5e-05.
 
 One thing rotation does not give: a record encoded alone never attended to the
 other records. In a plain prompt, each record's keys and values in the deeper
@@ -441,9 +443,12 @@ Why a crash at any point is safe:
 - So a crash leaves a manifest whose files are all complete, plus possibly
   files no manifest names, which open deletes.
 
-A complete final WAL entry with a bad checksum is treated as corruption, not as
-a torn write. The store fails loudly instead of dropping a write it may have
-acknowledged.
+By default a complete final WAL entry with a bad checksum is treated as
+corruption, not as a torn write, and the store refuses to open instead of
+dropping a write it may have acknowledged. A tail that is all zero bytes is cut
+and reported. `Options.RecoverTornTail` cuts a damaged tail that has no intact
+entry after it, saves the removed bytes to a `.torn` file first, and reports
+what it dropped through `TailRecovery()`.
 
 ## Storage
 
@@ -672,8 +677,10 @@ Apple M4 Pro, 1 KiB records, not tuned.
 - **Tested on two small models, on CPU.** Only Qwen2.5 1.5B and 0.5B were
   loaded. All timings are from the 1.5B model on one laptop.
 - **RoPE only.** The sidecar refuses models with any other position scheme.
-- **No authentication** on the sidecar's loopback port.
-- A context larger than the sidecar's cache cannot be generated from segments.
+- **No authentication** on the sidecar's loopback port as of PR #4 at commit
+  9d8e179. A bearer token on every route is being added in that PR.
+- As of the same commit, a context larger than the sidecar's cache cannot be
+  generated from segments. A startup check for this is being added.
 - No selection of relevant records. A read uses the IDs you give it or every
   live record, and the whole context must fit the model window.
 
