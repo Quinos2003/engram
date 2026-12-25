@@ -79,18 +79,21 @@ def encode_segment(seg: Segment, dtype: int = DTYPE_F32) -> bytes:
 
 
 def decode_segment(buf, offset: int, shape: Shape, max_tokens: int,
-                   key: bytes | None = None) -> tuple[Segment, int]:
+                   key: bytes | None = None,
+                   base_pos: int | None = None) -> tuple[Segment, int]:
     """Read one segment frame from buf at offset. Returns it and the new offset.
 
     The header is checked before any payload is touched, so a frame cannot
     make the reader allocate more than it holds. With `key`, a frame carrying
     another fingerprint key is refused first: a segment from another model
-    is a fingerprint mismatch whatever its shape.
+    is a fingerprint mismatch whatever its shape. With `base_pos`, a frame
+    encoded at any other position is refused: it would be moved by the wrong
+    amount at read time.
     """
     view = memoryview(buf)
     if len(view) - offset < HEADER_SIZE:
         raise WireError("bad_frame", "segment header is cut short")
-    magic, dtype, layers, heads, dim, tokens, base_pos, k = _HEADER.unpack_from(view, offset)
+    magic, dtype, layers, heads, dim, tokens, base, k = _HEADER.unpack_from(view, offset)
     if magic != SEGMENT_MAGIC:
         raise WireError("bad_frame", "segment magic is wrong")
     if dtype not in _DTYPES:
@@ -107,6 +110,9 @@ def decode_segment(buf, offset: int, shape: Shape, max_tokens: int,
         raise WireError("bad_shape", "segment has no tokens")
     if tokens > max_tokens:
         raise WireError("too_large", f"segment has {tokens} tokens, limit is {max_tokens}")
+    if base_pos is not None and base != base_pos:
+        raise WireError(
+            "bad_base_pos", f"segment was encoded at position {base}, expected {base_pos}")
     tdtype, width = _DTYPES[dtype]
     n = heads * tokens * dim
     need = layers * 2 * n * width
@@ -129,7 +135,7 @@ def decode_segment(buf, offset: int, shape: Shape, max_tokens: int,
             pair.append(t.to(torch.float32).reshape(heads, tokens, dim))
         keys.append(pair[0])
         values.append(pair[1])
-    return Segment(bytes(k), tokens, base_pos, keys, values), end
+    return Segment(bytes(k), tokens, base, keys, values), end
 
 
 _ENVELOPE = struct.Struct("<4sI")

@@ -129,3 +129,13 @@ def test_another_models_key_is_refused_before_its_shape():
     with pytest.raises(wire.WireError) as e:
         wire.decode_segment(buf, 0, SHAPE, 16, key=KEY)
     assert e.value.code == "bad_shape"
+
+
+def test_frame_encoded_at_another_position_is_refused():
+    buf = wire.encode_segment(seg(base=5))
+    got, _ = wire.decode_segment(buf, 0, SHAPE, 16, base_pos=5)
+    assert got.base_pos == 5
+    for want in (4, 6, 0):
+        with pytest.raises(wire.WireError) as e:
+            wire.decode_segment(buf, 0, SHAPE, 16, base_pos=want)
+        assert e.value.code == "bad_base_pos"
