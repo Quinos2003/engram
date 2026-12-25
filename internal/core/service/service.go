@@ -34,8 +34,8 @@ func (s *Service) Put(ctx context.Context, id domain.RecordID, text string) (dom
 	if id == "" {
 		return 0, domain.ErrEmptyID
 	}
-	if text == "" {
-		return 0, domain.ErrEmptyText
+	if err := domain.CheckText(text); err != nil {
+		return 0, err
 	}
 	return s.log.Append(ctx, id, text, false)
 }
@@ -96,17 +96,12 @@ func (s *Service) Ask(ctx context.Context, req domain.AskRequest) (domain.Answer
 	}
 	gen := ports.GenerateRequest{Query: req.Query, MaxTokens: max}
 	ans := domain.Answer{AsOf: at}
-	for _, r := range recs {
-		ans.Records = append(ans.Records, r.ID)
-	}
 	if req.Mode == domain.ModeText {
-		for _, r := range recs {
-			gen.Texts = append(gen.Texts, r.Text)
-		}
-		out, err := s.rt.Generate(ctx, gen)
+		out, used, skipped, err := s.generateText(ctx, gen, recs, req)
 		if err != nil {
 			return domain.Answer{}, err
 		}
+		ans.Records, ans.Skipped = ids(used), skipped
 		return fill(ans, out), nil
 	}
 	fp, err := s.rt.Fingerprint(ctx)
@@ -127,11 +122,18 @@ func (s *Service) Ask(ctx context.Context, req domain.AskRequest) (domain.Answer
 	// not-loaded answer gets one more pass before it is an error.
 	var out ports.Generation
 	for attempt := 0; ; attempt++ {
-		n, err := s.ensure(ctx, gen.Segments, byKey, fp)
+		n, refused, err := s.ensure(ctx, gen.Segments, byKey, fp)
 		if err != nil {
 			return domain.Answer{}, err
 		}
 		ans.Rebuilt += n
+		if len(refused) > 0 {
+			ans.Skipped = append(ans.Skipped, refused...)
+			gen.Segments = without(gen.Segments, refused)
+			if err := mayContinue(req, ans.Skipped, len(gen.Segments)); err != nil {
+				return domain.Answer{}, err
+			}
+		}
 		out, err = s.rt.Generate(ctx, gen)
 		if err == nil {
 			break
@@ -140,7 +142,87 @@ func (s *Service) Ask(ctx context.Context, req domain.AskRequest) (domain.Answer
 			return domain.Answer{}, err
 		}
 	}
+	for _, k := range gen.Segments {
+		ans.Records = append(ans.Records, k.ID)
+	}
 	return fill(ans, out), nil
+}
+
+func ids(recs []domain.Record) []domain.RecordID {
+	out := make([]domain.RecordID, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, r.ID)
+	}
+	return out
+}
+
+// without drops the keys of skipped records, keeping order.
+func without(keys []domain.SegmentKey, skipped []domain.Skip) []domain.SegmentKey {
+	drop := make(map[domain.RecordID]bool, len(skipped))
+	for _, sk := range skipped {
+		drop[sk.ID] = true
+	}
+	out := keys[:0:0]
+	for _, k := range keys {
+		if !drop[k.ID] {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// mayContinue decides whether a read can go on without the records the
+// runtime refused. It cannot when the caller named records, asked for a
+// strict read, or nothing is left to answer from.
+func mayContinue(req domain.AskRequest, skipped []domain.Skip, left int) error {
+	if len(skipped) == 0 {
+		return nil
+	}
+	if req.Strict || len(req.IDs) > 0 || left == 0 {
+		return &domain.SkippedError{Skipped: skipped}
+	}
+	return nil
+}
+
+// generateText runs the text baseline. Texts the runtime refuses are left
+// out and the request is sent again, so one bad record cannot fail a read
+// over all live records. Each pass removes at least one record, so it ends.
+func (s *Service) generateText(ctx context.Context, gen ports.GenerateRequest, recs []domain.Record, req domain.AskRequest) (ports.Generation, []domain.Record, []domain.Skip, error) {
+	used := append([]domain.Record(nil), recs...)
+	var skipped []domain.Skip
+	for {
+		gen.Texts = gen.Texts[:0]
+		for _, r := range used {
+			gen.Texts = append(gen.Texts, r.Text)
+		}
+		out, err := s.rt.Generate(ctx, gen)
+		if err == nil {
+			return out, used, skipped, nil
+		}
+		var rej *domain.RejectedError
+		if !errors.As(err, &rej) || len(rej.Items) == 0 {
+			return ports.Generation{}, nil, nil, err
+		}
+		drop := make(map[int]string, len(rej.Items))
+		for _, it := range rej.Items {
+			if it.Index < 0 || it.Index >= len(used) {
+				return ports.Generation{}, nil, nil, err
+			}
+			drop[it.Index] = it.Reason
+		}
+		kept := used[:0:0]
+		for i, r := range used {
+			if reason, bad := drop[i]; bad {
+				skipped = append(skipped, domain.Skip{ID: r.ID, Seq: r.Seq, Reason: reason})
+				continue
+			}
+			kept = append(kept, r)
+		}
+		used = kept
+		if err := mayContinue(req, skipped, len(used)); err != nil {
+			return ports.Generation{}, nil, nil, err
+		}
+	}
 }
 
 func fill(ans domain.Answer, out ports.Generation) domain.Answer {
@@ -153,27 +235,38 @@ func fill(ans domain.Answer, out ports.Generation) domain.Answer {
 
 // ensure makes the runtime hold every named segment. One it lacks is loaded
 // from the store, or built from text when the stored copy is missing,
-// unreadable or from another model. It returns how many it built.
-func (s *Service) ensure(ctx context.Context, keys []domain.SegmentKey, recs map[domain.SegmentKey]domain.Record, fp domain.Fingerprint) (int, error) {
+// unreadable or from another model. It returns how many it built and the
+// records the runtime refused to encode.
+func (s *Service) ensure(ctx context.Context, keys []domain.SegmentKey, recs map[domain.SegmentKey]domain.Record, fp domain.Fingerprint) (int, []domain.Skip, error) {
 	missing, err := s.rt.Missing(ctx, keys)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	built := 0
+	var refused []domain.Skip
 	for _, k := range missing {
 		r, ok := recs[k]
 		if !ok {
-			return built, fmt.Errorf("engram: runtime reported an unknown segment %q at %d", k.ID, k.Seq)
+			return built, nil, fmt.Errorf("engram: runtime reported an unknown segment %q at %d", k.ID, k.Seq)
 		}
 		rebuilt, err := s.provide(ctx, k, r, fp)
+		var rej *domain.RejectedError
+		if errors.As(err, &rej) {
+			reason := "refused"
+			if len(rej.Items) > 0 {
+				reason = rej.Items[0].Reason
+			}
+			refused = append(refused, domain.Skip{ID: r.ID, Seq: r.Seq, Reason: reason})
+			continue
+		}
 		if err != nil {
-			return built, fmt.Errorf("segment for %q at %d: %w", r.ID, r.Seq, err)
+			return built, nil, fmt.Errorf("segment for %q at %d: %w", r.ID, r.Seq, err)
 		}
 		if rebuilt {
 			built++
 		}
 	}
-	return built, nil
+	return built, refused, nil
 }
 
 // resolve turns an as-of of zero into the latest sequence and rejects one
