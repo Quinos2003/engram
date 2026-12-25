@@ -86,12 +86,16 @@ type fakeRT struct {
 	evict   int // drop everything before this many generates
 	genErr  error
 	gens    int
-	stray   bool // Missing also reports a key nobody asked for
+	stray   bool   // Missing also reports a key nobody asked for
+	refuse  string // any text containing this is rejected
 	badSeg  bool
 }
 
 func (f *fakeRT) Fingerprint(context.Context) (domain.Fingerprint, error) { return f.fp, nil }
 func (f *fakeRT) Encode(_ context.Context, key domain.SegmentKey, text string) (domain.Segment, error) {
+	if f.refuse != "" && strings.Contains(text, f.refuse) {
+		return domain.Segment{}, &domain.RejectedError{Index: -1, Reason: "control token"}
+	}
 	f.encodes = append(f.encodes, text)
 	seg := domain.Segment{Fingerprint: f.fp, Tokens: 1, Layers: []domain.LayerKV{{K: []float32{float32(len(text))}, V: []float32{0}}}}
 	if f.badSeg {
@@ -129,6 +133,13 @@ func (f *fakeRT) Generate(_ context.Context, req ports.GenerateRequest) (ports.G
 		f.evict--
 		f.held = map[domain.SegmentKey]domain.Segment{}
 		return ports.Generation{}, domain.ErrNotLoaded
+	}
+	if f.refuse != "" {
+		for i, t := range req.Texts {
+			if strings.Contains(t, f.refuse) {
+				return ports.Generation{}, &domain.RejectedError{Index: i, Reason: "control token"}
+			}
+		}
 	}
 	f.last = req
 	var parts []string
@@ -472,5 +483,62 @@ func TestScanReturningAnIDTwiceIsRefused(t *testing.T) {
 	s.log = dupLog{ml}
 	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"}); !errors.Is(err, domain.ErrCorrupt) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRefusedRecordIsSkippedAndReported(t *testing.T) {
+	for _, mode := range []domain.Mode{domain.ModeSegments, domain.ModeText} {
+		s, rt, segs := newSvc()
+		ctx := context.Background()
+		s.Put(ctx, "a", "one")
+		bad, _ := s.Put(ctx, "b", "has <ctl> in it")
+		s.Put(ctx, "c", "three")
+		s.Put(ctx, "d", "also <ctl>")
+		rt.refuse = "<ctl>"
+		a := ask(t, s, domain.AskRequest{Mode: mode})
+		if len(a.Records) != 2 || a.Records[0] != "a" || a.Records[1] != "c" {
+			t.Fatalf("%s: used %v", mode, a.Records)
+		}
+		if len(a.Skipped) != 2 || a.Skipped[0].ID != "b" || a.Skipped[0].Seq != bad || a.Skipped[0].Reason != "control token" || a.Skipped[1].ID != "d" {
+			t.Fatalf("%s: skipped %+v", mode, a.Skipped)
+		}
+		want := "xxx|xxxxx"
+		if mode == domain.ModeText {
+			want = "one|three"
+		}
+		if a.Text != want {
+			t.Errorf("%s: text %q", mode, a.Text)
+		}
+		for k := range segs.m {
+			if k.ID == "b" || k.ID == "d" {
+				t.Errorf("%s: a refused record got a stored segment", mode)
+			}
+		}
+	}
+}
+
+func TestRejectionWithABadIndexIsAnError(t *testing.T) {
+	s, rt, _ := newSvc()
+	s.Put(context.Background(), "a", "one")
+	rt.genErr = &domain.RejectedError{Index: 7, Reason: "x"}
+	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q", Mode: domain.ModeText}); !errors.Is(err, domain.ErrRejected) || rt.gens != 1 {
+		t.Fatalf("err %v after %d generates", err, rt.gens)
+	}
+}
+
+func TestPutChecksText(t *testing.T) {
+	s, _, _ := newSvc()
+	ctx := context.Background()
+	if _, err := s.Put(ctx, "a", "bad \xff byte"); !errors.Is(err, domain.ErrInvalidText) {
+		t.Errorf("invalid utf-8: %v", err)
+	}
+	if _, err := s.Put(ctx, "a", strings.Repeat("x", domain.MaxTextBytes+1)); !errors.Is(err, domain.ErrTextTooLong) {
+		t.Errorf("too long: %v", err)
+	}
+	if _, err := s.Put(ctx, "a", strings.Repeat("x", domain.MaxTextBytes)); err != nil {
+		t.Errorf("at the limit: %v", err)
+	}
+	if n, _ := s.log.LastSeq(ctx); n != 1 {
+		t.Errorf("refused puts reached the log: last seq %d", n)
 	}
 }

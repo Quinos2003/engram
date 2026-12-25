@@ -48,7 +48,8 @@ type Codec interface {
 type Runtime interface {
 	Fingerprint(ctx context.Context) (domain.Fingerprint, error)
 	// Encode builds the segment for one record's text, keeps it under key
-	// and returns it so the caller can store it.
+	// and returns it so the caller can store it. It returns a
+	// *domain.RejectedError for a text it will not take.
 	Encode(ctx context.Context, key domain.SegmentKey, text string) (domain.Segment, error)
 	// Missing returns the keys the runtime does not hold, in input order.
 	Missing(ctx context.Context, keys []domain.SegmentKey) ([]domain.SegmentKey, error)
@@ -58,6 +59,8 @@ type Runtime interface {
 	// Generate answers the query from the context in order. It returns
 	// domain.ErrNotLoaded if a named segment was evicted, and
 	// domain.ErrContextSize if the context does not fit the model window.
+	// For a text context it returns a *domain.RejectedError naming the
+	// index of the first text it will not take.
 	Generate(ctx context.Context, req GenerateRequest) (Generation, error)
 }
 
