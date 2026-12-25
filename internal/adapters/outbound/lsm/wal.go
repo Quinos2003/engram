@@ -194,26 +194,65 @@ func parseWAL(data []byte) (entries []entry, valid int, err error) {
 	return sc.entries, sc.valid, nil
 }
 
-// TailReport says what Open removed from the end of the WAL because
-// Options.RecoverTornTail was set.
+// TailReport says what Open removed from the end of the WAL: an all-zero
+// tail, or a damaged tail under Options.RecoverTornTail. A final entry that
+// simply stops short is not reported; that is an ordinary crash.
 type TailReport struct {
-	File       string // the WAL that was cut
-	Offset     int64  // where the removed bytes started
-	Bytes      int64  // how many bytes were removed
-	SavedTo    string // file holding the removed bytes
-	DroppedSeq uint64 // sequence of the damaged entry; zero if unreadable
-	Cause      string // the check that failed
+	File   string // the WAL that was cut
+	Offset int64  // where the removed bytes started
+	Bytes  int64  // how many bytes were removed
+	// ZeroTail is true when the removed bytes were all zero. They were not
+	// saved, because there is nothing in them.
+	ZeroTail bool
+	// ExceedsOneEntry is true when a zero tail is longer than
+	// Options.ZeroTailLimit. A crash can tear at most the one append that
+	// was in flight, so a longer run of zeros is more likely storage that
+	// lost acknowledged writes than a torn write.
+	ExceedsOneEntry bool
+	SavedTo         string // file holding the removed bytes; empty for a zero tail
+	DroppedSeq      uint64 // sequence of the damaged entry; zero if unreadable
+	Cause           string // the check that failed
 }
 
 const tornSuffix = ".torn"
 
+// tornPath picks a name for saved tail bytes that no file in the directory
+// has: "<wal>.<offset>.<n>.torn". An earlier save is never overwritten, so
+// recovering the same WAL twice keeps both tails.
+func tornPath(fsys FS, walFile string, offset int) (string, error) {
+	names, err := fsys.ReadDir(filepath.Dir(walFile))
+	if err != nil {
+		return "", err
+	}
+	taken := make(map[string]bool, len(names))
+	for _, n := range names {
+		taken[n] = true
+	}
+	for n := 1; ; n++ {
+		name := fmt.Sprintf("%s.%d.%d%s", filepath.Base(walFile), offset, n, tornSuffix)
+		if !taken[name] {
+			return filepath.Join(filepath.Dir(walFile), name), nil
+		}
+	}
+}
+
+// walOpenOptions are the parts of Options that decide what openWAL does
+// with a bad tail.
+type walOpenOptions struct {
+	recoverTail    bool
+	strictZeroTail bool
+	zeroTailLimit  int
+}
+
 // openWAL reads an existing log and returns it ready for more appends.
 //
-// A torn or all-zero tail is cut off. Any other damage is an error, unless
+// A torn tail is cut off. An all-zero tail is cut off and reported, or
+// refused if strictZeroTail is set. Any other damage is an error, unless
 // recoverTail is set and the damage is at the end of the log: then the
-// damaged tail is copied to "<path>.torn", cut off, and described in the
-// report.
-func openWAL(fsys FS, path string, recoverTail bool) (w *wal, entries []entry, report *TailReport, err error) {
+// damaged tail is copied to a new ".torn" file, cut off, and reported.
+// With both recoverTail and strictZeroTail, a zero tail is saved and cut
+// like any other damaged tail.
+func openWAL(fsys FS, path string, o walOpenOptions) (w *wal, entries []entry, report *TailReport, err error) {
 	f, err := fsys.OpenAppend(path)
 	if err != nil {
 		return nil, nil, nil, err
@@ -235,19 +274,37 @@ func openWAL(fsys FS, path string, recoverTail bool) (w *wal, entries []entry, r
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	cut := int64(len(data) - sc.valid)
+	if sc.tail == tailZero {
+		if o.strictZeroTail {
+			// Treat it like any other damage at the end of the log.
+			sc.tail, sc.recoverable = tailBad, true
+			sc.cause = corruptf("wal ends in %d zero bytes at offset %d", cut, sc.valid)
+		} else {
+			report = &TailReport{
+				File: path, Offset: int64(sc.valid), Bytes: cut, ZeroTail: true,
+				ExceedsOneEntry: cut > int64(o.zeroTailLimit), Cause: "the wal ends in zero bytes",
+			}
+		}
+	}
 	if sc.tail == tailBad {
 		switch {
 		case !sc.recoverable:
 			return nil, nil, nil, fmt.Errorf("damage is followed by intact entries: %w", sc.cause)
-		case !recoverTail:
+		case !o.recoverTail:
 			return nil, nil, nil, fmt.Errorf("damage is at the end of the wal; RecoverTornTail can cut it off: %w", sc.cause)
 		}
-		// Keep the bytes before removing them, durably.
-		report = &TailReport{
-			File: path, Offset: int64(sc.valid), Bytes: int64(len(data) - sc.valid),
-			SavedTo: path + tornSuffix, DroppedSeq: sc.droppedSeq, Cause: sc.cause.Error(),
+		// Keep the bytes before removing them, durably, under a new name.
+		saveTo, err := tornPath(fsys, path, sc.valid)
+		if err != nil {
+			return nil, nil, nil, err
 		}
-		if err := saveFile(fsys, report.SavedTo, data[sc.valid:]); err != nil {
+		report = &TailReport{
+			File: path, Offset: int64(sc.valid), Bytes: cut, ZeroTail: allZero(data[sc.valid:]),
+			SavedTo: saveTo, DroppedSeq: sc.droppedSeq, Cause: sc.cause.Error(),
+		}
+		report.ExceedsOneEntry = report.ZeroTail && cut > int64(o.zeroTailLimit)
+		if err := saveFile(fsys, saveTo, data[sc.valid:]); err != nil {
 			return nil, nil, nil, err
 		}
 	}

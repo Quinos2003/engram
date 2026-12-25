@@ -37,7 +37,7 @@ func TestWALRoundTripAndReopenAppend(t *testing.T) {
 	es := walEntries()
 	writeWAL(t, path, es[:2])
 
-	w, got, _, err := openWAL(OSFS{}, path, false)
+	w, got, _, err := openWAL(OSFS{}, path, walOpenOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestWALRoundTripAndReopenAppend(t *testing.T) {
 	}
 	w.close()
 
-	w, got, _, err = openWAL(OSFS{}, path, false)
+	w, got, _, err = openWAL(OSFS{}, path, walOpenOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestWALRoundTripAndReopenAppend(t *testing.T) {
 func TestWALEmpty(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "1.wal")
 	writeWAL(t, path, nil)
-	w, got, _, err := openWAL(OSFS{}, path, false)
+	w, got, _, err := openWAL(OSFS{}, path, walOpenOptions{})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("got %d entries, %v", len(got), err)
 	}

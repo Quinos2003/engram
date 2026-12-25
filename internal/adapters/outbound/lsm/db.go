@@ -32,8 +32,22 @@ type Options struct {
 	// the WAL as "NNNNNN.wal.torn" and described by TailRecovery. A torn or
 	// all-zero tail is cut off without this option. Leave it off unless an
 	// operator has decided to give up whatever the damaged tail held: it
-	// can drop a write that was acknowledged.
+	// can drop a write that was acknowledged. Each recovery saves to a new
+	// file; an earlier one is never overwritten.
 	RecoverTornTail bool
+	// StrictZeroTail makes Open refuse a WAL that ends in zero bytes
+	// instead of cutting them off. By default they are cut off, because a
+	// filesystem that grew the file but lost the data of the last write
+	// leaves exactly that, and reported through TailRecovery, because a
+	// lost sector under acknowledged writes also reads back as zeros and
+	// cannot be told apart. Set this if silent storage loss worries you
+	// more than a refused start after a power cut.
+	StrictZeroTail bool
+	// ZeroTailLimit is the largest zero tail, in bytes, that one torn
+	// append could explain: the largest record you write plus a little
+	// framing. A longer zero tail is still cut off, but its report has
+	// ExceedsOneEntry set. Default 1 MiB.
+	ZeroTailLimit int
 	// VerifyOnOpen makes Open run Verify before it returns, so damage in
 	// any block is found at start-up and not at the first read or merge
 	// that reaches it. It reads the whole store.
@@ -51,6 +65,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.BlockBytes <= 0 {
 		o.BlockBytes = 4096
+	}
+	if o.ZeroTailLimit <= 0 {
+		o.ZeroTailLimit = 1 << 20
 	}
 	if o.FS == nil {
 		o.FS = OSFS{}
@@ -157,8 +174,10 @@ func Open(dir string, opts Options) (*DB, error) {
 	return db, nil
 }
 
-// TailRecovery returns what Open cut off the WAL under RecoverTornTail, or
-// nil if it cut nothing.
+// TailRecovery returns what Open cut off the WAL, or nil if it cut nothing
+// worth reporting. Check it after every Open: a report with ZeroTail set
+// means bytes were dropped without proof that they were never written, and
+// ExceedsOneEntry means more were dropped than one torn append explains.
 func (db *DB) TailRecovery() *TailReport { return db.tailReport }
 
 // recover brings the in-memory state in line with the directory.
@@ -239,7 +258,11 @@ func (db *DB) recover() error {
 		last = meta.maxSeq
 	}
 
-	w, entries, report, err := openWAL(db.fs, walPath(db.dir, man.walNum), db.opts.RecoverTornTail)
+	w, entries, report, err := openWAL(db.fs, walPath(db.dir, man.walNum), walOpenOptions{
+		recoverTail:    db.opts.RecoverTornTail,
+		strictZeroTail: db.opts.StrictZeroTail,
+		zeroTailLimit:  db.opts.ZeroTailLimit,
+	})
 	if errors.Is(err, iofs.ErrNotExist) {
 		return corruptf("wal %d is in the manifest but missing", man.walNum)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -51,17 +52,36 @@ func truncRef(ref *refLog, n int) *refLog {
 	return &refLog{recs: append([]domain.Record(nil), ref.recs[:n]...)}
 }
 
+// tornFiles lists the saved tails in a store directory.
+func tornFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	for _, name := range dirNames(t, dir) {
+		if strings.HasSuffix(name, tornSuffix) {
+			out = append(out, filepath.Join(dir, name))
+		}
+	}
+	return out
+}
+
 // A file that grew but whose new bytes were never written ends in zeros.
-// The default open cuts them off and keeps every acknowledged write.
+// The default open cuts them off, keeps every acknowledged write and
+// reports the cut.
 func TestWALZeroTailIsCutOff(t *testing.T) {
-	for _, extra := range []int{1, 7, 12, 40, 5000} {
+	for _, extra := range []int{1, 7, 12, 40, 4096, 5000} {
 		dir, ref, walFile, data, _ := tailStore(t)
 		if err := os.WriteFile(walFile, append(data, make([]byte, extra)...), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		db := openTest(t, dir, Options{})
-		if db.TailRecovery() != nil {
-			t.Errorf("%d zero bytes: reported as a recovery", extra)
+		// Cut, but never silently: the report says where and how much.
+		rep := db.TailRecovery()
+		if rep == nil || !rep.ZeroTail || rep.Offset != int64(len(data)) || rep.Bytes != int64(extra) ||
+			rep.ExceedsOneEntry || rep.SavedTo != "" || rep.File != walFile {
+			t.Fatalf("%d zero bytes: report %+v", extra, rep)
+		}
+		if torn := tornFiles(t, dir); len(torn) != 0 {
+			t.Errorf("%d zero bytes: saved %v; zeros are not worth a file", extra, torn)
 		}
 		checkAll(t, db, ref, 1)
 		if st, _ := os.Stat(walFile); st.Size() != int64(len(data)) {
@@ -158,8 +178,8 @@ func TestWALBadTailIsRefusedByDefault(t *testing.T) {
 			if !bytes.Equal(after, bad) {
 				t.Fatal("a refused open changed the wal")
 			}
-			if _, err := os.Stat(walFile + tornSuffix); !os.IsNotExist(err) {
-				t.Fatal("a refused open wrote a .torn file")
+			if torn := tornFiles(t, dir); len(torn) != 0 {
+				t.Fatalf("a refused open wrote %v", torn)
 			}
 		})
 	}
@@ -196,7 +216,7 @@ func TestWALRecoverTornTail(t *testing.T) {
 			}
 			cut := starts[c.kept]
 			if rep.File != walFile || rep.Offset != int64(cut) || rep.Bytes != int64(len(bad)-cut) ||
-				rep.DroppedSeq != c.dropped || rep.SavedTo != walFile+tornSuffix || rep.Cause == "" {
+				rep.DroppedSeq != c.dropped || rep.SavedTo != fmt.Sprintf("%s.%d.1%s", walFile, cut, tornSuffix) || rep.Cause == "" {
 				t.Fatalf("report %+v; want offset %d, %d bytes, dropped seq %d", *rep, cut, len(bad)-cut, c.dropped)
 			}
 			saved, err := os.ReadFile(rep.SavedTo)
@@ -229,4 +249,165 @@ func TestWALRecoverTornTailOnCleanLog(t *testing.T) {
 		t.Fatal("clean log reported a recovery")
 	}
 	checkAll(t, db, ref, 1)
+}
+
+// Recovering the same WAL more than once keeps every saved tail: each
+// recovery writes a new file and none is overwritten.
+func TestWALRecoverTwiceKeepsBothTails(t *testing.T) {
+	dir, ref, walFile, data, _ := tailStore(t)
+	opts := Options{RecoverTornTail: true}
+	damage := func(tail []byte) {
+		t.Helper()
+		f, err := os.OpenFile(walFile, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Write(tail)
+		f.Close()
+	}
+	recoverOnce := func() *TailReport {
+		t.Helper()
+		db, err := Open(dir, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		rep := db.TailRecovery()
+		if rep == nil || rep.SavedTo == "" {
+			t.Fatalf("report %+v", rep)
+		}
+		checkAll(t, db, ref, 1)
+		return rep
+	}
+
+	first := bytes.Repeat([]byte("first tail "), 4)
+	damage(first)
+	rep1 := recoverOnce()
+
+	// Same WAL, same offset, different bytes.
+	second := bytes.Repeat([]byte("second tail, longer "), 5)
+	damage(second)
+	rep2 := recoverOnce()
+
+	// And once more after the log has grown, so the offset differs.
+	db := openTest(t, dir, Options{})
+	mustAppend(t, db, ref, "grown", "one more entry", false)
+	db.Close()
+	third := garbage(33)
+	damage(third)
+	rep3 := recoverOnce()
+
+	if rep1.Offset != int64(len(data)) || rep2.Offset != rep1.Offset || rep3.Offset <= rep1.Offset {
+		t.Fatalf("offsets %d, %d, %d", rep1.Offset, rep2.Offset, rep3.Offset)
+	}
+	want := map[string][]byte{rep1.SavedTo: first, rep2.SavedTo: second, rep3.SavedTo: third}
+	if len(want) != 3 {
+		t.Fatalf("saved names repeat: %q, %q, %q", rep1.SavedTo, rep2.SavedTo, rep3.SavedTo)
+	}
+	if torn := tornFiles(t, dir); len(torn) != 3 {
+		t.Fatalf("saved tails on disk: %v", torn)
+	}
+	for name, tail := range want {
+		got, err := os.ReadFile(name)
+		if err != nil || !bytes.Equal(got, tail) {
+			t.Errorf("%s holds %q, %v; want %q", filepath.Base(name), got, err, tail)
+		}
+	}
+}
+
+// zeroLastTwo zeroes entries four and five of a tailStore WAL: what a lost
+// sector under two acknowledged writes reads back as.
+func zeroLastTwo(t *testing.T, walFile string, data []byte, starts []int) (cut int) {
+	t.Helper()
+	bad := append([]byte(nil), data...)
+	clear(bad[starts[3]:])
+	if err := os.WriteFile(walFile, bad, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return starts[3]
+}
+
+// Zeros over acknowledged writes look exactly like a torn zero tail, so
+// the default open cannot refuse them. It must say what it cut.
+func TestWALZeroedAcknowledgedEntriesAreReported(t *testing.T) {
+	dir, ref, walFile, data, starts := tailStore(t)
+	cut := zeroLastTwo(t, walFile, data, starts)
+	lost := int64(len(data) - cut)
+
+	db := openTest(t, dir, Options{})
+	rep := db.TailRecovery()
+	if rep == nil || !rep.ZeroTail || rep.Offset != int64(cut) || rep.Bytes != lost {
+		t.Fatalf("report %+v; want a zero tail of %d bytes at %d", rep, lost, cut)
+	}
+	if rep.ExceedsOneEntry {
+		t.Errorf("flagged under the default 1 MiB limit")
+	}
+	checkAll(t, db, truncRef(ref, 3), 1) // the two writes are gone, and the report is how you know
+	db.Close()
+
+	// With a limit that fits one of this store's entries but not two, the
+	// report is flagged.
+	cut = zeroLastTwo(t, walFile, data, starts)
+	oneEntry := starts[5] - starts[4]
+	db = openTest(t, dir, Options{ZeroTailLimit: oneEntry + 8})
+	rep = db.TailRecovery()
+	if rep == nil || !rep.ZeroTail || !rep.ExceedsOneEntry || rep.Bytes != lost {
+		t.Fatalf("report %+v; want ExceedsOneEntry for %d zero bytes with a limit of %d", rep, lost, oneEntry+8)
+	}
+	db.Close()
+
+	// One zeroed entry fits under the same limit.
+	bad := append([]byte(nil), data...)
+	clear(bad[starts[4]:])
+	os.WriteFile(walFile, bad, 0o644)
+	db = openTest(t, dir, Options{ZeroTailLimit: oneEntry + 8})
+	if rep = db.TailRecovery(); rep == nil || rep.ExceedsOneEntry {
+		t.Fatalf("report %+v; one entry of zeros must not be flagged", rep)
+	}
+}
+
+// StrictZeroTail refuses a zero tail of any size and changes nothing on
+// disk. With RecoverTornTail as well, the zeros are saved and cut like any
+// other damaged tail.
+func TestWALStrictZeroTail(t *testing.T) {
+	t.Run("two acknowledged entries zeroed", func(t *testing.T) {
+		dir, ref, walFile, data, starts := tailStore(t)
+		cut := zeroLastTwo(t, walFile, data, starts)
+		before, _ := os.ReadFile(walFile)
+		if _, err := Open(dir, Options{StrictZeroTail: true}); !errors.Is(err, domain.ErrCorrupt) {
+			t.Fatalf("Open: %v, want ErrCorrupt", err)
+		}
+		if after, _ := os.ReadFile(walFile); !bytes.Equal(after, before) || len(tornFiles(t, dir)) != 0 {
+			t.Fatal("a refused open changed the directory")
+		}
+		db := openTest(t, dir, Options{StrictZeroTail: true, RecoverTornTail: true})
+		rep := db.TailRecovery()
+		if rep == nil || !rep.ZeroTail || rep.Offset != int64(cut) || rep.SavedTo == "" {
+			t.Fatalf("report %+v", rep)
+		}
+		if saved, err := os.ReadFile(rep.SavedTo); err != nil || int64(len(saved)) != rep.Bytes {
+			t.Fatalf("saved tail: %d bytes, %v", len(saved), err)
+		}
+		checkAll(t, db, truncRef(ref, 3), 1)
+	})
+	t.Run("4096 zero bytes after the last entry", func(t *testing.T) {
+		dir, ref, walFile, data, _ := tailStore(t)
+		os.WriteFile(walFile, append(append([]byte(nil), data...), make([]byte, 4096)...), 0o644)
+		if _, err := Open(dir, Options{StrictZeroTail: true}); !errors.Is(err, domain.ErrCorrupt) {
+			t.Fatalf("Open: %v, want ErrCorrupt", err)
+		}
+		db := openTest(t, dir, Options{}) // the default cuts it and reports
+		if rep := db.TailRecovery(); rep == nil || !rep.ZeroTail || rep.Bytes != 4096 {
+			t.Fatalf("report %+v", rep)
+		}
+		checkAll(t, db, ref, 1)
+	})
+	t.Run("clean log", func(t *testing.T) {
+		dir, ref, _, _, _ := tailStore(t)
+		db := openTest(t, dir, Options{StrictZeroTail: true})
+		if db.TailRecovery() != nil {
+			t.Fatal("clean log reported a cut")
+		}
+		checkAll(t, db, ref, 1)
+	})
 }
