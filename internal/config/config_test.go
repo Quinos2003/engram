@@ -1,6 +1,11 @@
 package config
 
 import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +89,7 @@ func TestBadValuesAreNamed(t *testing.T) {
 		{"ENGRAM_ADDR=127.0.0.1:70000", "port"},
 		{"ENGRAM_ADDR=0.0.0.0:8766", "ENGRAM_ALLOW_REMOTE=1"},
 		{"ENGRAM_ADDR=:8766", "not a loopback address"},
-		{"ENGRAM_ADDR=192.168.1.4:8766", "no authentication"},
+		{"ENGRAM_ADDR=192.168.1.4:8766", "clear text"},
 		{"ENGRAM_ALLOW_REMOTE=maybe", "ENGRAM_ALLOW_REMOTE"},
 		{"ENGRAM_SIDECAR_URL=127.0.0.1:8765", "ENGRAM_SIDECAR_URL"},
 		{"ENGRAM_SIDECAR_URL=ftp://x", "ENGRAM_SIDECAR_URL"},
@@ -152,6 +157,7 @@ func TestUnknownListsTyposAndSkipsSidecarVariables(t *testing.T) {
 	got := Unknown([]string{
 		"ENGRAM_CODEC=f16", "ENGRAM_MODEL=x", "ENGRAM_PORT=1", "ENGRAM_MAX_RECORD_TOKENS=5",
 		"ENGRAM_CODEK=f32", "ENGRAM_ADDRESS=x", "PATH=/bin", "ENGRAM_E2E=1",
+		"ENGRAM_API_TOKEN=x", "ENGRAM_API_TOKEN_FILE=x", "ENGRAM_SIDECAR_TOKEN=x", "ENGRAM_SIDECAR_TOKEN_FILE=x",
 	})
 	want := []string{"ENGRAM_ADDRESS", "ENGRAM_CODEK"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
@@ -173,5 +179,146 @@ func TestParseBytes(t *testing.T) {
 		if _, err := parseBytes(in); err == nil {
 			t.Errorf("parseBytes(%q) accepted", in)
 		}
+	}
+}
+
+const (
+	tokA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	tokB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+func writeToken(t *testing.T, content string, mode os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestTokensFromVariables(t *testing.T) {
+	c, err := FromEnv([]string{"ENGRAM_API_TOKEN=" + tokA, "ENGRAM_SIDECAR_TOKEN=" + tokB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.APIToken.Reveal() != tokA || c.Sidecar.Token.Reveal() != tokB {
+		t.Fatal("tokens were not read")
+	}
+	if err := c.RequireServe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RequireClient(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTokensFromFiles(t *testing.T) {
+	api := writeToken(t, tokA+"\n", 0o600)
+	side := writeToken(t, "  "+tokB+"  \n\n", 0o400)
+	c, err := FromEnv([]string{"ENGRAM_API_TOKEN_FILE=" + api, "ENGRAM_SIDECAR_TOKEN_FILE=" + side})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.APIToken.Reveal() != tokA || c.Sidecar.Token.Reveal() != tokB {
+		t.Fatal("tokens were not read from the files")
+	}
+}
+
+func TestBadTokens(t *testing.T) {
+	loose := writeToken(t, tokA, 0o644)
+	short := writeToken(t, "short", 0o600)
+	empty := writeToken(t, "\n", 0o600)
+	huge := writeToken(t, strings.Repeat("a", 5000), 0o600)
+	good := writeToken(t, tokA, 0o600)
+	dir := t.TempDir()
+	cases := []struct {
+		env  []string
+		want string
+	}{
+		{[]string{"ENGRAM_API_TOKEN=tooshort"}, "at least 32"},
+		{[]string{"ENGRAM_API_TOKEN=" + tokA[:31] + " " + tokA}, "holds a space"},
+		{[]string{"ENGRAM_API_TOKEN=" + tokA + "\x01"}, "control character"},
+		{[]string{"ENGRAM_API_TOKEN=" + tokA + "é"}, "non-ASCII"},
+		{[]string{"ENGRAM_API_TOKEN=" + tokA, "ENGRAM_API_TOKEN_FILE=" + good}, "both set"},
+		{[]string{"ENGRAM_API_TOKEN_FILE=" + filepath.Join(dir, "missing")}, "does not exist"},
+		{[]string{"ENGRAM_API_TOKEN_FILE=" + dir}, "not a regular file"},
+		{[]string{"ENGRAM_API_TOKEN_FILE=" + loose}, "chmod 600"},
+		{[]string{"ENGRAM_API_TOKEN_FILE=" + short}, "at least 32"},
+		{[]string{"ENGRAM_API_TOKEN_FILE=" + empty}, "at least 32"},
+		{[]string{"ENGRAM_API_TOKEN_FILE=" + huge}, "too large"},
+		{[]string{"ENGRAM_SIDECAR_TOKEN=nope"}, "ENGRAM_SIDECAR_TOKEN"},
+		{[]string{"ENGRAM_SIDECAR_TOKEN_FILE=" + loose}, "ENGRAM_SIDECAR_TOKEN_FILE"},
+	}
+	for _, tc := range cases {
+		_, err := FromEnv(tc.env)
+		if err == nil {
+			t.Errorf("%q: accepted", tc.env)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: error %q does not mention %q", tc.env, err, tc.want)
+		}
+		if strings.Contains(err.Error(), tokA[:16]) || strings.Contains(err.Error(), "tooshort") || strings.Contains(err.Error(), "nope") {
+			t.Errorf("%q: the error holds the token: %v", tc.env, err)
+		}
+	}
+}
+
+func TestServeNeedsBothTokensAndTheyMustDiffer(t *testing.T) {
+	for _, tc := range []struct {
+		env  []string
+		want string
+	}{
+		{nil, "no API token"},
+		{nil, "no sidecar token"},
+		{[]string{"ENGRAM_API_TOKEN=" + tokA}, "no sidecar token"},
+		{[]string{"ENGRAM_SIDECAR_TOKEN=" + tokB}, "no API token"},
+		{[]string{"ENGRAM_API_TOKEN=" + tokA, "ENGRAM_SIDECAR_TOKEN=" + tokA}, "are the same"},
+	} {
+		c, err := FromEnv(tc.env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.RequireServe()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: got %v, want %q", tc.env, err, tc.want)
+		}
+		if err != nil && strings.Contains(err.Error(), tokA) {
+			t.Errorf("the error holds the token: %v", err)
+		}
+	}
+	c, _ := FromEnv(nil)
+	if err := c.RequireClient(); err == nil || !strings.Contains(err.Error(), "ENGRAM_API_TOKEN") {
+		t.Errorf("client without a token: %v", err)
+	}
+}
+
+func TestSecretsDoNotPrint(t *testing.T) {
+	c, err := FromEnv([]string{"ENGRAM_API_TOKEN=" + tokA, "ENGRAM_SIDECAR_TOKEN=" + tokB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	slog.New(slog.NewJSONHandler(&log, nil)).Info("config", "cfg", c, "token", c.APIToken, "sidecar", c.Sidecar)
+	slog.New(slog.NewTextHandler(&log, nil)).Info("config", "cfg", c, "token", c.APIToken, "ptr", &c)
+	js, _ := json.Marshal(c)
+	out := strings.Join([]string{
+		fmt.Sprint(c), fmt.Sprintf("%v %+v %#v %s %q %x %d", c, c, c, c.APIToken, c.APIToken, c.APIToken, c.APIToken),
+		fmt.Sprintf("%+v %#v", &c, c.Sidecar), fmt.Sprint(c.Sidecar.Token), fmt.Sprintf("%v", []Secret{c.APIToken}),
+		log.String(), string(js),
+	}, "\n")
+	for _, tok := range []string{tokA, tokB, tokA[:8], fmt.Sprintf("%x", tokA)[:16]} {
+		if strings.Contains(out, tok) {
+			t.Fatalf("a token was printed:\n%s", out)
+		}
+	}
+	if !strings.Contains(out, "[redacted]") {
+		t.Fatalf("no redaction marker in:\n%s", out)
+	}
+	if got := fmt.Sprint(Secret{}); got != "" {
+		t.Fatalf("an unset secret prints as %q", got)
 	}
 }
