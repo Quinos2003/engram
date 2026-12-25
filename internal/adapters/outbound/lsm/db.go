@@ -48,6 +48,10 @@ type Options struct {
 	// framing. A longer zero tail is still cut off, but its report has
 	// ExceedsOneEntry set. Default 1 MiB.
 	ZeroTailLimit int
+	// OnBackgroundError, if set, is called with the error of each failed
+	// background merge. It runs on the store's background goroutine, so it
+	// must not block for long and must not call Close.
+	OnBackgroundError func(error)
 	// VerifyOnOpen makes Open run Verify before it returns, so damage in
 	// any block is found at start-up and not at the first read or merge
 	// that reaches it. It reads the whole store.
@@ -124,7 +128,11 @@ type DB struct {
 	stopOnce sync.Once
 	bg       sync.WaitGroup
 	closing  atomic.Bool
-	bgErr    atomic.Pointer[error]
+
+	// bgMu guards the outcome of background merges.
+	bgMu       sync.Mutex
+	bgErr      error // the last failure; cleared only by a merge that succeeds
+	bgFailures int   // failures since the last merge that succeeded
 
 	// hookBeforeMergeCommit, if set, runs after a merge has built its table
 	// and before it takes writeMu to commit. Tests use it to interleave a

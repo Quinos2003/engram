@@ -192,13 +192,38 @@ func (db *DB) background() {
 			return
 		case <-db.wake:
 		}
-		for !db.closing.Load() {
-			did, err := db.compactTiered()
-			db.bgErr.Store(&err)
-			if err != nil || !did {
-				break
-			}
+		db.backgroundPass()
+	}
+}
+
+// backgroundPass runs size-tiered merges until there is nothing left to
+// merge, one fails, or the store is closing.
+//
+// A failure is remembered, counted and passed to OnBackgroundError. Only a
+// merge that succeeds clears it: a pass that finds nothing to merge says
+// nothing about whether the last failure has gone away.
+func (db *DB) backgroundPass() {
+	for !db.closing.Load() {
+		did, err := db.compactTiered()
+		if errors.Is(err, ErrClosed) {
+			return
 		}
+		if err != nil {
+			db.bgMu.Lock()
+			db.bgErr = err
+			db.bgFailures++
+			db.bgMu.Unlock()
+			if db.opts.OnBackgroundError != nil {
+				db.opts.OnBackgroundError(err)
+			}
+			return
+		}
+		if !did {
+			return
+		}
+		db.bgMu.Lock()
+		db.bgErr, db.bgFailures = nil, 0
+		db.bgMu.Unlock()
 	}
 }
 
@@ -219,12 +244,20 @@ func (db *DB) stop() {
 	db.bg.Wait()
 }
 
-// BackgroundError returns the error of the most recent background merge,
-// or nil if it succeeded or none has run. A merge that fails before its
-// manifest update changes nothing, and the next flush tries again.
+// BackgroundError returns the error of the last failed background merge,
+// or nil if none has failed since the last one that succeeded. A merge that
+// fails before its manifest update changes nothing, and the next flush
+// tries again.
 func (db *DB) BackgroundError() error {
-	if p := db.bgErr.Load(); p != nil {
-		return *p
-	}
-	return nil
+	db.bgMu.Lock()
+	defer db.bgMu.Unlock()
+	return db.bgErr
+}
+
+// BackgroundFailures returns how many background merges have failed in a
+// row. It goes back to zero when one succeeds.
+func (db *DB) BackgroundFailures() int {
+	db.bgMu.Lock()
+	defer db.bgMu.Unlock()
+	return db.bgFailures
 }
