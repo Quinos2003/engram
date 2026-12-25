@@ -651,3 +651,27 @@ Apple M4 Pro, 1 KiB records, not tuned.
 | Slowest append during a 120 MiB merge | 5.5 ms |
 | Bytes written to tables per byte of text, 6,000 x 1 KiB records | 5.0 |
 
+## Limits and open questions
+
+- **Accuracy.** Covered above. It is the open question that decides whether the
+  idea is useful.
+- **A segment is tied to one exact model.** Any change to weights, tokenizer,
+  prefix, dtype or position scheme makes every segment unusable, and all of
+  them are rebuilt from text.
+- **Size.** A float32 segment for Qwen2.5-1.5B is 57,347 bytes per token. In
+  the 200-record measurement that is 235 MB of segments for 10,732 bytes of
+  text. `q8` reduces this by under four times on synthetic data.
+- **No retention.** Every version is kept so that any as-of read works. The
+  record log and the segment store grow without bound. A retention horizon is
+  planned and not built.
+- **One forward pass at a time.** Requests to the sidecar queue on a lock.
+- **Unix only.** The record log and the segment store lock their directories
+  with `flock`. On other platforms `Open` returns an error.
+- **Tested on two small models, on CPU.** Only Qwen2.5 1.5B and 0.5B were
+  loaded. All timings are from the 1.5B model on one laptop.
+- **RoPE only.** The sidecar refuses models with any other position scheme.
+- **No authentication** on the sidecar's loopback port.
+- A context larger than the sidecar's cache cannot be generated from segments.
+- No selection of relevant records. A read uses the IDs you give it or every
+  live record, and the whole context must fit the model window.
+
