@@ -59,7 +59,8 @@ Last updated 2026-12-25.
 | Configuration, composition root, HTTP API, CLI | `internal/config`, `internal/app`, `internal/adapters/inbound/httpapi`, `cmd/engram` | In review (branch `feat/app`) |
 | Study of why composed segments answer worse | none | In progress on a local branch (`feat/compose`). Not pushed, no PR, no results. |
 | Retention (dropping old versions and their segments) | none | Not built |
-| Authentication, GPU, more than one forward pass at a time | none | Not built |
+| API bearer token | `internal/adapters/inbound/httpapi` | In review (branch `feat/app`) |
+| GPU, more than one forward pass at a time | none | Not built |
 
 On `main` today the store service runs only inside its tests, against fakes for
 the model. The branch `feat/app` wires the service to the real adapters.
