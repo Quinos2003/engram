@@ -5,6 +5,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -46,7 +47,7 @@ const MaxTextBytes = 64 << 10
 // The runtime may refuse more (see RejectedError); this is only what can be
 // checked without a model.
 func CheckText(text string) error {
-	if text == "" {
+	if strings.TrimSpace(text) == "" {
 		return ErrEmptyText
 	}
 	if len(text) > MaxTextBytes {
@@ -58,16 +59,41 @@ func CheckText(text string) error {
 	return nil
 }
 
-// RejectedError is how a runtime says it will not take one text, for example
-// because it holds a control token or is too long for the model. Index is
-// the position of the text in a GenerateRequest.Texts, or -1 for an Encode.
-type RejectedError struct {
+// Rejection is one text a runtime will not take, for example because it
+// holds a control token or is too long for the model. Index is the position
+// of the text in a GenerateRequest.Texts, or -1 for an Encode and for a
+// refused query.
+type Rejection struct {
 	Index  int
 	Reason string
 }
 
+// RejectedError is how a runtime refuses text. For a text context it should
+// list every refused index, so the caller can drop them in one resend.
+type RejectedError struct {
+	Items []Rejection
+}
+
 func (e *RejectedError) Error() string {
-	return fmt.Sprintf("engram: runtime refuses this text: %s", e.Reason)
+	if len(e.Items) == 0 {
+		return ErrRejected.Error()
+	}
+	return fmt.Sprintf("engram: runtime refuses %d text(s): %s", len(e.Items), e.Items[0].Reason)
 }
 
 func (e *RejectedError) Is(target error) bool { return target == ErrRejected }
+
+// SkippedError is returned when a read cannot go on without the records the
+// runtime refused: the caller named them, or none are left.
+type SkippedError struct {
+	Skipped []Skip
+}
+
+func (e *SkippedError) Error() string {
+	if len(e.Skipped) == 0 {
+		return ErrRejected.Error()
+	}
+	return fmt.Sprintf("engram: runtime refuses %d record(s), first %q: %s", len(e.Skipped), e.Skipped[0].ID, e.Skipped[0].Reason)
+}
+
+func (e *SkippedError) Is(target error) bool { return target == ErrRejected }
