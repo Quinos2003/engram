@@ -59,8 +59,8 @@ type Runtime interface {
 	// Generate answers the query from the context in order. It returns
 	// domain.ErrNotLoaded if a named segment was evicted, and
 	// domain.ErrContextSize if the context does not fit the model window.
-	// For a text context it returns a *domain.RejectedError naming the
-	// index of the first text it will not take.
+	// For a text context it returns a *domain.RejectedError listing every
+	// text it will not take, and one with index -1 for a refused query.
 	Generate(ctx context.Context, req GenerateRequest) (Generation, error)
 }
 
