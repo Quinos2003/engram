@@ -963,8 +963,11 @@ next time an ask needs it, which costs one model pass per record version.
 `f16` stores half-precision values and fails, rather than store something
 else, when a value is beyond the half range (about 65504). The ask then
 answers `codec_range`. Nothing is written in the segment's place and
-engram does not fall back to another codec; switch to `f32` or `q8` as
-above. Asks with `--mode text` do not use segments and keep working.
+engram does not fall back to another codec. The sidecar may still hold the
+segment it built in memory, so later asks can succeed until it is evicted
+or the sidecar restarts, and then fail the same way again; switch to `f32`
+or `q8` as above. Asks with `--mode text` do not use segments and keep
+working.
 
 #### When something is wrong
 

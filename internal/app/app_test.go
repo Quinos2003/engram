@@ -298,7 +298,8 @@ func TestHalfRangeIsReportedNotWorkedAround(t *testing.T) {
 	if !ok || p.Code != "codec_range" || p.Status != 500 {
 		t.Fatalf("classified as %+v %v", p, ok)
 	}
-	for _, want := range []string{"f16", "ENGRAM_CODEC=f32", "ENGRAM_CODEC=q8", "Nothing was stored", `mode "text"`} {
+	for _, want := range []string{"f16", "ENGRAM_CODEC=f32", "ENGRAM_CODEC=q8", "was not stored", "did not fall back",
+		"may still hold the segment in memory", "evicted or the sidecar restarts", `mode "text"`} {
 		if !strings.Contains(p.Message, want) {
 			t.Errorf("message lacks %q: %s", want, p.Message)
 		}

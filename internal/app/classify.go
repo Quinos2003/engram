@@ -17,9 +17,10 @@ func Classify(err error) (httpapi.Problem, bool) {
 	switch {
 	case errors.Is(err, kvcodec.ErrHalfRange):
 		return httpapi.Problem{Status: http.StatusInternalServerError, Code: "codec_range",
-			Message: "a segment holds a value too large for the f16 codec, so it was not stored and this ask cannot use segments. " +
-				"Nothing was stored in its place. Run engram with ENGRAM_CODEC=f32 (exact) or ENGRAM_CODEC=q8; " +
-				"the README section \"Changing the codec\" has the steps. Asks with mode \"text\" still work. (" + err.Error() + ")"}, true
+			Message: "a segment holds a value too large for the f16 codec, so it was not stored and engram did not fall back to another codec. " +
+				"The sidecar may still hold the segment in memory, so later asks can succeed until it is evicted or the sidecar restarts, and then fail like this again. " +
+				"Run engram with ENGRAM_CODEC=f32 (exact) or ENGRAM_CODEC=q8; " +
+				"the README section \"Changing the codec\" has the steps. Asks with mode \"text\" do not use segments. (" + err.Error() + ")"}, true
 	case errors.Is(err, sidecar.ErrUnavailable):
 		return httpapi.Problem{Status: http.StatusServiceUnavailable, Code: "runtime_unavailable", Message: err.Error()}, true
 	case errors.Is(err, sidecar.ErrTooLarge):
