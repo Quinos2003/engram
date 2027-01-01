@@ -33,7 +33,7 @@ AT = [f"nb_dummy_16+target_at_{j}" for j in (2, 4, 8)]
 FRESH = ["nb_fresh_16", "nb_fresh_16+target_last"]
 SEEDS = [f"nb_fresh_16_s{s}{t}" for s in (1, 2, 3) for t in ("", "+target_last")]
 WRONG = [f"{m}@{how}" for how in ("lex", "r2", "r3", "n10", "n30")
-         for m in ("top1_text", "top3_text", "fresh_top1_last", "fresh_top3_last")]
+         for m in ("top1_text", "top3_text", "top5_text", "fresh_top1_last", "fresh_top3_last")]
 LISTS = {
     "A": SHORT + ["target_last", "lex_last", "nb_prev_4", "reread_lex_3", "only_lex_1_text",
                   "nb_fresh_16+lex_last"] + FRESH + SEEDS + WRONG,

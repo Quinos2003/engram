@@ -215,6 +215,26 @@ Accuracy in percent with a 95% interval. `seg - text` is the paired difference i
 | `nb_fresh_16_s3+lex_last` | 72 | 99 [96, 100] | 99 [93, 100] | +93 [+82, +100] | - | - |
 | `nb_fresh_16+target_at_2` | 72 | 93 [88, 97] | 93 [85, 97] | +88 [+78, +96] | - | - |
 | `nb_fresh_16+target_at_4` | 72 | 90 [83, 96] | 90 [81, 95] | +85 [+75, +94] | - | - |
+| `top1_text@lex` | 216 | 100 [100, 100] | 100 [98, 100] | +95 [+92, +98] | - | - |
+| `top3_text@lex` | 216 | 100 [100, 100] | 100 [98, 100] | +95 [+92, +98] | - | - |
+| `fresh_top1_last@lex` | 216 | 97 [95, 99] | 97 [94, 99] | +93 [+88, +96] | - | - |
+| `fresh_top3_last@lex` | 216 | 98 [96, 99] | 98 [95, 99] | +93 [+89, +96] | - | - |
+| `top1_text@r2` | 216 | 0 [0, 0] | 0 [0, 2] | -5 [-8, -2] | - | - |
+| `top3_text@r2` | 216 | 100 [100, 100] | 100 [98, 100] | +95 [+92, +98] | - | - |
+| `fresh_top1_last@r2` | 216 | 93 [89, 95] | 93 [88, 95] | +88 [+83, +93] | - | - |
+| `fresh_top3_last@r2` | 216 | 94 [91, 98] | 94 [91, 97] | +90 [+84, +94] | - | - |
+| `top1_text@r3` | 216 | 0 [0, 0] | 0 [0, 2] | -5 [-8, -2] | - | - |
+| `top3_text@r3` | 216 | 100 [100, 100] | 100 [98, 100] | +95 [+92, +98] | - | - |
+| `fresh_top1_last@r3` | 216 | 93 [89, 95] | 93 [88, 95] | +88 [+83, +93] | - | - |
+| `fresh_top3_last@r3` | 216 | 93 [89, 96] | 93 [88, 95] | +88 [+82, +93] | - | - |
+| `top1_text@n10` | 216 | 89 [83, 94] | 89 [85, 93] | +85 [+77, +92] | - | - |
+| `top3_text@n10` | 216 | 96 [93, 99] | 96 [93, 98] | +92 [+88, +95] | - | - |
+| `fresh_top1_last@n10` | 216 | 98 [96, 100] | 98 [95, 99] | +94 [+90, +97] | - | - |
+| `fresh_top3_last@n10` | 216 | 97 [94, 99] | 97 [93, 98] | +92 [+87, +96] | - | - |
+| `top1_text@n30` | 216 | 62 [56, 69] | 62 [56, 69] | +58 [+51, +64] | - | - |
+| `top3_text@n30` | 216 | 81 [74, 87] | 81 [75, 85] | +76 [+69, +83] | - | - |
+| `fresh_top1_last@n30` | 216 | 94 [92, 96] | 94 [90, 96] | +89 [+85, +94] | - | - |
+| `fresh_top3_last@n30` | 216 | 98 [96, 100] | 98 [95, 99] | +93 [+89, +96] | - | - |
 
 ### Short list: unrelated, 20 records, lookups
 
@@ -270,6 +290,26 @@ Accuracy in percent with a 95% interval. `seg - text` is the paired difference i
 | `nb_fresh_16_s2+target_last` | 108 | 96 [92, 100] | +96 [+92, +100] | -3 [-7, +1] |
 | `nb_fresh_16_s3` | 108 | 59 [52, 66] | +59 [+52, +66] | -40 [-47, -32] |
 | `nb_fresh_16_s3+target_last` | 108 | 100 [100, 100] | +100 [+100, +100] | +1 [+0, +3] |
+| `top1_text@lex` | 18 | 100 [100, 100] | +100 [+100, +100] | +0 [+0, +0] |
+| `top3_text@lex` | 18 | 100 [100, 100] | +100 [+100, +100] | +0 [+0, +0] |
+| `fresh_top1_last@lex` | 9 | 100 [100, 100] | +100 [+100, +100] | +0 [+0, +0] |
+| `fresh_top3_last@lex` | 9 | 78 [78, 78] | +78 [+78, +78] | -22 [-22, -22] |
+| `top1_text@r2` | 9 | 0 [0, 0] | +0 [+0, +0] | -100 [-100, -100] |
+| `top3_text@r2` | 9 | 100 [100, 100] | +100 [+100, +100] | +0 [+0, +0] |
+| `fresh_top1_last@r2` | 9 | 44 [44, 44] | +44 [+44, +44] | -56 [-56, -56] |
+| `fresh_top3_last@r2` | 9 | 67 [67, 67] | +67 [+67, +67] | -33 [-33, -33] |
+| `top1_text@r3` | 9 | 0 [0, 0] | +0 [+0, +0] | -100 [-100, -100] |
+| `top3_text@r3` | 9 | 100 [100, 100] | +100 [+100, +100] | +0 [+0, +0] |
+| `fresh_top1_last@r3` | 9 | 44 [44, 44] | +44 [+44, +44] | -56 [-56, -56] |
+| `fresh_top3_last@r3` | 9 | 56 [56, 56] | +56 [+56, +56] | -44 [-44, -44] |
+| `top1_text@n10` | 9 | 89 [89, 89] | +89 [+89, +89] | -11 [-11, -11] |
+| `top3_text@n10` | 9 | 89 [89, 89] | +89 [+89, +89] | -11 [-11, -11] |
+| `fresh_top1_last@n10` | 9 | 89 [89, 89] | +89 [+89, +89] | -11 [-11, -11] |
+| `fresh_top3_last@n10` | 9 | 89 [89, 89] | +89 [+89, +89] | -11 [-11, -11] |
+| `top1_text@n30` | 9 | 44 [44, 44] | +44 [+44, +44] | -56 [-56, -56] |
+| `top3_text@n30` | 9 | 100 [100, 100] | +100 [+100, +100] | +0 [+0, +0] |
+| `fresh_top1_last@n30` | 9 | 78 [78, 78] | +78 [+78, +78] | -22 [-22, -22] |
+| `fresh_top3_last@n30` | 9 | 67 [67, 67] | +67 [+67, +67] | -33 [-33, -33] |
 
 ### Short list: template, 200 records, lookups
 
@@ -428,28 +468,28 @@ Wrong answers whose first number is a value of one of the made-up records (and o
 
 ## Part 3, 1.5B: updates and deletes
 
-Template records, 20 per context. Each cell is percent of cases with a 95% interval.
+Template records, 20 per context. Each cell is the count of cases, then the percent with a 95% interval.
 
 | 40 cases per cell | `seg` | `nb_dummy_16` | `nb_prev_4/lazy` | `nb_prev_4/eager` | `reread_lex_1` | `lower_ctx` | `text` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| after an update: answer is the new value | 2 [0, 8] | 88 [72, 100] | 95 [88, 100] | 95 [88, 100] | 98 [92, 100] |  |  |
-| after an update: answer is the old value | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |  |  |
-| as-of read before the update: answer is the old value | 0 [0, 0] | 92 [85, 98] | 92 [85, 100] | 92 [85, 100] | 100 [100, 100] | 100 [100, 100] | 100 [100, 100] |
-| as-of read before the update: answer is the new value | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |
-| after a delete, 'unknown' allowed: says unknown | 100 [100, 100] | 98 [92, 100] | 100 [100, 100] | 100 [100, 100] | 100 [100, 100] |  | 100 [100, 100] |
-| after a delete, 'unknown' allowed: gives the deleted value | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |  | 0 [0, 0] |
-| after a delete, number demanded: gives the deleted value | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |  |  |
-| neighbour updated: target answer still right | 0 [0, 0] | 92 [85, 98] | 92 [85, 100] | 92 [85, 100] | 100 [100, 100] | 100 [100, 100] | 100 [100, 100] |
-| neighbour updated: target answer changed | 22 [10, 32] | 2 [0, 8] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |
-| neighbour updated: answer is the neighbour's old value | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |
-| neighbour deleted: target answer still right | 2 [0, 8] | 95 [90, 100] | 92 [85, 100] | 95 [88, 100] | 100 [100, 100] | 100 [100, 100] |  |
-| neighbour deleted: target answer changed | 30 [15, 45] | 2 [0, 8] | 0 [0, 0] | 10 [2, 18] | 0 [0, 0] | 0 [0, 0] |  |
-| neighbour deleted: answer is the deleted neighbour's value | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |  |
-| neighbour deleted: a right answer became wrong | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 2 [0, 8] | 0 [0, 0] | 0 [0, 0] |  |
-| neighbour updated: a right answer became wrong | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |
-| made-up record asked for, 'unknown' allowed: says unknown | 100 [100, 100] | 98 [92, 100] |  |  |  |  |  |
-| made-up record asked for, 'unknown' allowed: gives its value | 0 [0, 0] | 0 [0, 0] |  |  |  |  |  |
-| made-up record asked for, number demanded: gives its value | 0 [0, 0] | 0 [0, 0] |  |  |  |  |  |
+| after an update: answer is the new value | 1/40, 2 [0, 8] | 35/40, 88 [72, 100] | 38/40, 95 [88, 100] | 38/40, 95 [88, 100] | 39/40, 98 [92, 100] |  |  |
+| after an update: answer is the old value | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |  |  |
+| as-of read before the update: answer is the old value | 0/40, 0 [0, 0] | 37/40, 92 [85, 98] | 37/40, 92 [85, 100] | 37/40, 92 [85, 100] | 40/40, 100 [100, 100] | 40/40, 100 [100, 100] | 40/40, 100 [100, 100] |
+| as-of read before the update: answer is the new value | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |
+| after a delete, 'unknown' allowed: says unknown | 40/40, 100 [100, 100] | 39/40, 98 [92, 100] | 40/40, 100 [100, 100] | 40/40, 100 [100, 100] | 40/40, 100 [100, 100] |  | 40/40, 100 [100, 100] |
+| after a delete, 'unknown' allowed: gives the deleted value | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |  | 0/40, 0 [0, 0] |
+| after a delete, number demanded: gives the deleted value | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |  |  |
+| neighbour updated: target answer still right | 0/40, 0 [0, 0] | 37/40, 92 [85, 98] | 37/40, 92 [85, 100] | 37/40, 92 [85, 100] | 40/40, 100 [100, 100] | 40/40, 100 [100, 100] | 40/40, 100 [100, 100] |
+| neighbour updated: target answer changed | 9/40, 22 [10, 32] | 1/40, 2 [0, 8] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |
+| neighbour updated: answer is the neighbour's old value | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |
+| neighbour deleted: target answer still right | 1/40, 2 [0, 8] | 38/40, 95 [90, 100] | 37/40, 92 [85, 100] | 38/40, 95 [88, 100] | 40/40, 100 [100, 100] | 40/40, 100 [100, 100] |  |
+| neighbour deleted: target answer changed | 12/40, 30 [15, 45] | 1/40, 2 [0, 8] | 0/40, 0 [0, 0] | 4/40, 10 [2, 18] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |  |
+| neighbour deleted: answer is the deleted neighbour's value | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |  |
+| neighbour deleted: a right answer became wrong | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 1/40, 2 [0, 8] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |  |
+| neighbour updated: a right answer became wrong | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |
+| made-up record asked for, 'unknown' allowed: says unknown | 40/40, 100 [100, 100] | 39/40, 98 [92, 100] |  |  |  |  |  |
+| made-up record asked for, 'unknown' allowed: gives its value | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |  |  |  |  |  |
+| made-up record asked for, number demanded: gives its value | 0/40, 0 [0, 0] | 0/40, 0 [0, 0] |  |  |  |  |  |
 
 As-of read repeated after all the other reads and writes: same answers in 48 of 48 (context, method) pairs, largest first-token logit difference 0.0e+00, stored segments unchanged in 48 of 48.
 
@@ -618,6 +658,26 @@ The short list was picked on contexts 0 to 7 and then reported on all 24. Here a
 | `nb_fresh_16+lex_last` | 216 | 87 [83, 91] | 87 [82, 91] | 87 [83, 91] |
 | `nb_fresh_16` | 216 | 85 [79, 90] | 85 [79, 89] | 84 [79, 90] |
 | `nb_fresh_16+target_last` | 216 | 95 [92, 97] | 95 [91, 97] | 94 [92, 97] |
+| `top1_text@lex` | 216 | 100 [100, 100] | 100 [98, 100] | 100 [100, 100] |
+| `top3_text@lex` | 216 | 100 [100, 100] | 100 [98, 100] | 100 [100, 100] |
+| `fresh_top1_last@lex` | 216 | 95 [92, 97] | 95 [91, 97] | 94 [92, 97] |
+| `fresh_top3_last@lex` | 216 | 87 [82, 91] | 87 [82, 91] | 87 [82, 91] |
+| `top1_text@r2` | 216 | 0 [0, 0] | 0 [0, 2] | 0 [0, 0] |
+| `top3_text@r2` | 216 | 100 [100, 100] | 100 [98, 100] | 100 [100, 100] |
+| `fresh_top1_last@r2` | 216 | 91 [87, 94] | 91 [86, 94] | 89 [85, 93] |
+| `fresh_top3_last@r2` | 216 | 88 [84, 92] | 88 [83, 92] | 88 [84, 92] |
+| `top1_text@r3` | 216 | 0 [0, 0] | 0 [0, 2] | 0 [0, 0] |
+| `top3_text@r3` | 216 | 100 [100, 100] | 100 [98, 100] | 100 [100, 100] |
+| `fresh_top1_last@r3` | 216 | 91 [87, 94] | 91 [86, 94] | 89 [85, 93] |
+| `fresh_top3_last@r3` | 216 | 93 [90, 96] | 93 [89, 96] | 93 [89, 96] |
+| `top1_text@n10` | 216 | 87 [83, 91] | 87 [82, 91] | 87 [83, 91] |
+| `top3_text@n10` | 216 | 93 [90, 96] | 93 [89, 96] | 93 [90, 96] |
+| `fresh_top1_last@n10` | 216 | 93 [90, 96] | 93 [89, 96] | 93 [89, 96] |
+| `fresh_top3_last@n10` | 216 | 86 [81, 90] | 86 [80, 90] | 85 [81, 90] |
+| `top1_text@n30` | 216 | 66 [59, 73] | 66 [60, 72] | 66 [59, 73] |
+| `top3_text@n30` | 216 | 82 [77, 87] | 82 [76, 87] | 82 [77, 87] |
+| `fresh_top1_last@n30` | 216 | 94 [90, 97] | 94 [89, 96] | 93 [89, 96] |
+| `fresh_top3_last@n30` | 216 | 87 [82, 91] | 87 [81, 90] | 86 [82, 90] |
 
 ### Comparing two records at 50 template records (chance 50)
 
@@ -641,6 +701,28 @@ Share of lookups where the target record has the single highest word-overlap sco
 | unrelated, 20 | 180 | 100 | 0 |
 | entity, 20 | 180 | 100 | 0 |
 | hard, 20 | 216 | 100 | 0 |
+
+### A ranker that is wrong
+
+Lookups. `top k as text` is retrieve-and-read with the ranker's top k records and no segments. `segments, top k last` is the made-up-prefix segments (unshared names) in store order with the ranker's top k moved to the end, best last. Forced ranks put the next-best lexical matches above the target (in the hard cell, the namesake first). The noisy ranker puts the target at a random rank from 2 to 5 with the given probability. Cells are percent with the Wilson interval and the number of questions. Full text does not use the ranker.
+
+| records | ranker | top 1 as text | top 3 as text | segments, top 1 last | segments, top 3 last | full text |
+| --- | --- | --- | --- | --- | --- | --- |
+| template, 20 | as it is (target first) | 100 [98, 100] (216) | 100 [98, 100] (216) | 97 [94, 99] (216) | 98 [95, 99] (216) | 100 [97, 100] |
+| template, 20 | target forced to rank 2 | 0 [0, 2] (216) | 100 [98, 100] (216) | 93 [88, 95] (216) | 94 [91, 97] (216) | 100 [97, 100] |
+| template, 20 | target forced to rank 3 | 0 [0, 2] (216) | 100 [98, 100] (216) | 93 [88, 95] (216) | 93 [88, 95] (216) | 100 [97, 100] |
+| template, 20 | wrong 10% of the time | 89 [85, 93] (216) | 96 [93, 98] (216) | 98 [95, 99] (216) | 97 [93, 98] (216) | 100 [97, 100] |
+| template, 20 | wrong 30% of the time | 62 [56, 69] (216) | 81 [75, 85] (216) | 94 [90, 96] (216) | 98 [95, 99] (216) | 100 [97, 100] |
+| hard, 20 | as it is (target first) | 100 [98, 100] (216) | 100 [98, 100] (216) | 95 [91, 97] (216) | 87 [82, 91] (216) | 99 [96, 100] |
+| hard, 20 | target forced to rank 2 | 0 [0, 2] (216) | 100 [98, 100] (216) | 91 [86, 94] (216) | 88 [83, 92] (216) | 99 [96, 100] |
+| hard, 20 | target forced to rank 3 | 0 [0, 2] (216) | 100 [98, 100] (216) | 91 [86, 94] (216) | 93 [89, 96] (216) | 99 [96, 100] |
+| hard, 20 | wrong 10% of the time | 87 [82, 91] (216) | 93 [89, 96] (216) | 93 [89, 96] (216) | 86 [80, 90] (216) | 99 [96, 100] |
+| hard, 20 | wrong 30% of the time | 66 [60, 72] (216) | 82 [76, 87] (216) | 94 [89, 96] (216) | 87 [81, 90] (216) | 99 [96, 100] |
+| template, 50 | as it is (target first) | 100 [82, 100] (18) | 100 [82, 100] (18) | 100 [70, 100] (9) | 78 [45, 94] (9) | 99 [95, 100] |
+| template, 50 | target forced to rank 2 | 0 [0, 30] (9) | 100 [70, 100] (9) | 44 [19, 73] (9) | 67 [35, 88] (9) | 99 [95, 100] |
+| template, 50 | target forced to rank 3 | 0 [0, 30] (9) | 100 [70, 100] (9) | 44 [19, 73] (9) | 56 [27, 81] (9) | 99 [95, 100] |
+| template, 50 | wrong 10% of the time | 89 [56, 98] (9) | 89 [56, 98] (9) | 89 [56, 98] (9) | 89 [56, 98] (9) | 99 [95, 100] |
+| template, 50 | wrong 30% of the time | 44 [19, 73] (9) | 100 [70, 100] (9) | 78 [45, 94] (9) | 67 [35, 88] (9) | 99 [95, 100] |
 
 ### Made-up values in answers, counted widely
 

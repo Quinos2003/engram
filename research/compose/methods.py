@@ -531,6 +531,7 @@ def registry(L: int) -> dict[str, Method]:
     for how in ("lex",) + RANKERS:
         ms += [Method(f"top1_text@{how}", ranked_text(how, 1), per_question=True),
                Method(f"top3_text@{how}", ranked_text(how, 3), per_question=True),
+               Method(f"top5_text@{how}", ranked_text(how, 5), per_question=True),
                Method(f"fresh_top1_last@{how}", ranked_segments(how, 1), per_question=True),
                Method(f"fresh_top3_last@{how}", ranked_segments(how, 3), per_question=True)]
     return {m.name: m for m in ms}

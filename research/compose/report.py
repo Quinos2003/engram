@@ -596,11 +596,11 @@ def wrong_ranker(rows, model):
         text, _ = sel(rows, c, "text", model=model)
         for how in label:
             line = [NEW_CELLS[c], label[how]]
-            for m in ("top1_text", "top3_text", "fresh_top1_last", "fresh_top3_last"):
+            for m in ("top1_text", "top3_text", "top5_text", "fresh_top1_last", "fresh_top3_last"):
                 ok, _ = sel(rows, c, f"{m}@{how}")
                 line.append(wilson(sum(map(sum, ok.values())), n_of(ok)) + f" ({n_of(ok)})" if ok else "-")
             line.append(wilson(sum(map(sum, text.values())), n_of(text)) if text else "-")
-            if any(x != "-" for x in line[2:6]):
+            if any(x != "-" for x in line[2:7]):
                 tab.append(line)
     if not tab:
         return
@@ -613,7 +613,7 @@ def wrong_ranker(rows, model):
       "rank from 2 to 5 with the given probability. Cells are percent with the Wilson interval and the "
       "number of questions. Full text does not use the ranker.")
     p()
-    table(("records", "ranker", "top 1 as text", "top 3 as text", "segments, top 1 last",
+    table(("records", "ranker", "top 1 as text", "top 3 as text", "top 5 as text", "segments, top 1 last",
            "segments, top 3 last", "full text"), tab)
 
 
