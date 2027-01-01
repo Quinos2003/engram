@@ -12,6 +12,7 @@ import collections
 import json
 import os
 import random
+import re
 
 import data
 from harness import RESULTS, SEED, boot, load
@@ -275,23 +276,32 @@ def part2(model):
             tab.append(line)
         table(("method", "compare", "present", "absent (says unknown)"), tab)
     # answers that are the value of a made-up record the segments were encoded after
-    hits = tot = 0
+    nmax = {g: m for g, _, m, _, _ in part1_groups()}
+    hits = {"hidden": 0, "visible": 0}
+    tot = {"hidden": 0, "visible": 0}
     for x in rows:
-        if x["method"].startswith(("nb_dummy_", "pfx_dummy")) and x["type"] == "lookup":
-            vals = set()
-            for kind, most in (("template", 32), ("entity", 24), ("unrelated", 27)):
-                for count in (2, 4, 8, 16, 32):
-                    if count <= most:
-                        vals |= {r["value"] for r in data.records(DUMMY_SEED, kind, "dummy", count)
-                                 if len(r["value"]) >= 3}
-            for o, ok in zip(x["out"], x["ok"]):
-                nums = data.numbers(o)
-                tot += 1
-                hits += (not ok) and bool(nums) and nums[0] in vals
-    if tot:
-        p(f"Answers of the `nb_dummy` and `pfx_dummy` methods that were wrong and equal to a value "
-          f"of one of the made-up records: {hits} of {tot}.")
+        m = re.search(r"^(nb|pfx)_dummy_(\d+)", x["method"])
+        if not m or x["type"] != "lookup":
+            continue
+        made = {r["value"] for r in data.records(DUMMY_SEED, x["kind"], "dummy", int(m.group(2)))
+                if len(r["value"]) >= 3}
+        real = {r["value"] for r in
+                data.records(SEED, x["kind"], f"{x['group']}:{x['ctx']}", nmax[x["group"]])[:x["n"]]}
+        where = "visible" if m.group(1) == "pfx" else "hidden"
+        for o, ok in zip(x["out"], x["ok"]):
+            nums = data.numbers(o)
+            tot[where] += 1
+            hits[where] += (not ok) and bool(nums) and nums[0] in made and nums[0] not in real
+    if tot["hidden"]:
+        p(f"Answers equal to a value of one of the made-up records (and of no real record): "
+          f"{hits['hidden']} of {tot['hidden']} when the made-up records are not in the context "
+          f"(`nb_dummy_*`), {hits['visible']} of {tot['visible']} when they are (`pfx_dummy_16`).")
         p()
+
+
+def part1_groups():
+    import part1 as p1
+    return p1.GROUPS
 
 
 def first_number(o):
