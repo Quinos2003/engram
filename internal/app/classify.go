@@ -28,8 +28,10 @@ func Classify(err error) (httpapi.Problem, bool) {
 		switch se.Status {
 		case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 			return httpapi.Problem{Status: se.Status, Code: "runtime_refused", Message: err.Error()}, true
-		case http.StatusUnauthorized, http.StatusForbidden:
+		case http.StatusUnauthorized:
 			return httpapi.Problem{Status: http.StatusBadGateway, Code: "runtime_auth", Message: sidecarAuthMessage}, true
+		case http.StatusForbidden:
+			return httpapi.Problem{Status: http.StatusBadGateway, Code: "runtime_forbidden", Message: sidecarForbiddenMessage}, true
 		}
 		return httpapi.Problem{Status: http.StatusBadGateway, Code: "runtime_error", Message: err.Error()}, true
 	case errors.Is(err, lsm.ErrTooManyTables):

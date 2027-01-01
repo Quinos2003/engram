@@ -546,6 +546,7 @@ func TestClassify(t *testing.T) {
 		{&sidecar.Error{Status: 400, Code: "bad_text", Message: "m"}, 400, "runtime_refused"},
 		{&sidecar.Error{Status: 413, Code: "too_large", Message: "m"}, 413, "runtime_refused"},
 		{&sidecar.Error{Status: 401, Code: "unauthorized", Message: "m"}, 502, "runtime_auth"},
+		{&sidecar.Error{Status: 403, Code: "forbidden", Message: "m"}, 502, "runtime_forbidden"},
 		{&sidecar.Error{Status: 500, Code: "unknown", Message: "m"}, 502, "runtime_error"},
 		{fmt.Errorf("%w: last merge failed", lsm.ErrTooManyTables), 503, "too_many_tables"},
 		{lsm.ErrTooLarge, 413, "record_too_large"},

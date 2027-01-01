@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Quinos2003/engram/internal/adapters/outbound/sidecar"
 	"github.com/Quinos2003/engram/internal/config"
 	"github.com/Quinos2003/engram/internal/core/domain"
 )
@@ -184,5 +186,66 @@ func TestWrongOrMissingSidecarTokenFailsClearly(t *testing.T) {
 	defer a.Close()
 	if h := a.Health(context.Background()); h.Status != "ok" || h.Runtime != "ok" {
 		t.Fatalf("right token: health %+v", h)
+	}
+}
+
+// A 403 from the sidecar is about the Host or Origin, not the token. It
+// must not be reported as a bad token.
+func TestSidecarForbiddenIsNotCalledABadToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"error":{"code":"forbidden","message":"host is not a loopback name"}}`))
+	}))
+	defer srv.Close()
+	cfg := testConfig(t)
+	cfg.Sidecar.URL = srv.URL
+	cfg.Sidecar.ShortTimeout = 2 * time.Second
+	a, err := Open(cfg, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	check := func(where, s string) {
+		t.Helper()
+		if strings.Contains(s, "refused engram's token") {
+			t.Errorf("%s: a 403 was reported as a bad token: %s", where, s)
+		}
+		if !strings.Contains(s, "before checking the token") || !strings.Contains(s, "ENGRAM_SIDECAR_URL") || !strings.Contains(s, "loopback") {
+			t.Errorf("%s: not a clear forbidden error: %s", where, s)
+		}
+		if strings.Contains(s, sidecarToken) {
+			t.Errorf("%s: the message holds the token: %s", where, s)
+		}
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = a.Serve(context.Background(), ln)
+	if !errors.Is(err, ErrSidecarForbidden) || errors.Is(err, ErrSidecarAuth) {
+		t.Fatalf("Serve returned %v", err)
+	}
+	check("serve", err.Error())
+	check("health", a.Health(context.Background()).Runtime)
+
+	mustPut(t, a, "x", "some text")
+	r := do(t, a, "POST", "/v1/ask", `{"query":"q"}`, apiToken)
+	if r.status != http.StatusBadGateway || !strings.Contains(r.body, `"runtime_forbidden"`) {
+		t.Fatalf("ask over HTTP: %d %s", r.status, r.body)
+	}
+	check("ask", r.body)
+}
+
+func TestSidecarRefusal(t *testing.T) {
+	for status, want := range map[int]error{401: ErrSidecarAuth, 403: ErrSidecarForbidden, 400: nil, 500: nil} {
+		got := sidecarRefusal(fmt.Errorf("wrapped: %w", &sidecar.Error{Status: status, Code: "c", Message: "m"}))
+		if got != want {
+			t.Errorf("status %d: got %v, want %v", status, got, want)
+		}
+	}
+	if sidecarRefusal(errors.New("other")) != nil || sidecarRefusal(nil) != nil {
+		t.Error("an unrelated error counted as a refusal")
 	}
 }

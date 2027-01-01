@@ -21,16 +21,38 @@ func newSidecar(c config.Sidecar) (*sidecar.Client, error) {
 }
 
 // sidecarAuthMessage is what an operator is told when the sidecar turns
-// the token down. It names the setting and never the token.
+// the token down (401). It names the setting and never the token.
 const sidecarAuthMessage = "the sidecar refused engram's token: ENGRAM_SIDECAR_TOKEN (or the file ENGRAM_SIDECAR_TOKEN_FILE names) " +
 	"must hold the token the sidecar was started with; `make runtime` and `make serve` both use .tokens/sidecar"
 
-// ErrSidecarAuth is returned by Serve when the sidecar answers but refuses
-// the configured token.
-var ErrSidecarAuth = errors.New(sidecarAuthMessage)
+// sidecarForbiddenMessage is for a 403. The sidecar answers that for a
+// Host or Origin it does not accept, before it looks at the token, so the
+// token is not what is wrong.
+const sidecarForbiddenMessage = "the sidecar refused the request before checking the token (403): it accepts only requests addressed to a loopback name, " +
+	"so ENGRAM_SIDECAR_URL must use one it accepts, such as http://127.0.0.1:8765 or http://localhost:8765"
 
-// sidecarAuthError reports whether err is the sidecar refusing the token.
-func sidecarAuthError(err error) bool {
+var (
+	// ErrSidecarAuth is returned by Serve when the sidecar answers but
+	// refuses the configured token.
+	ErrSidecarAuth = errors.New(sidecarAuthMessage)
+	// ErrSidecarForbidden is returned by Serve when the sidecar answers but
+	// refuses the request for its Host or Origin.
+	ErrSidecarForbidden = errors.New(sidecarForbiddenMessage)
+)
+
+// sidecarRefusal returns ErrSidecarAuth or ErrSidecarForbidden if err is
+// the sidecar turning engram away, and nil otherwise. Both are settings
+// that will not fix themselves, unlike a sidecar that is down.
+func sidecarRefusal(err error) error {
 	var se *sidecar.Error
-	return errors.As(err, &se) && (se.Status == http.StatusUnauthorized || se.Status == http.StatusForbidden)
+	if !errors.As(err, &se) {
+		return nil
+	}
+	switch se.Status {
+	case http.StatusUnauthorized:
+		return ErrSidecarAuth
+	case http.StatusForbidden:
+		return ErrSidecarForbidden
+	}
+	return nil
 }

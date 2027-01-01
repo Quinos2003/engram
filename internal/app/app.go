@@ -207,8 +207,8 @@ func (a *App) Handler() (http.Handler, error) {
 
 // Serve answers the HTTP API on ln until ctx is cancelled and requests in
 // flight have finished or been cancelled. It does not close the App. It
-// returns ErrSidecarAuth, without serving, if the sidecar answers and
-// refuses the configured token.
+// returns ErrSidecarAuth or ErrSidecarForbidden, without serving, if the
+// sidecar answers and refuses the configured token or the request's Host.
 func (a *App) Serve(ctx context.Context, ln net.Listener) error {
 	h, err := a.Handler()
 	if err != nil {
@@ -221,10 +221,11 @@ func (a *App) Serve(ctx context.Context, ln net.Listener) error {
 		hctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		err := p.Health(hctx)
 		cancel()
+		refusal := sidecarRefusal(err)
 		switch {
-		case sidecarAuthError(err):
+		case refusal != nil:
 			ln.Close()
-			return fmt.Errorf("app: %w", ErrSidecarAuth)
+			return fmt.Errorf("app: %w", refusal)
 		case err != nil:
 			a.logger.Warn("the model sidecar does not answer; records can be written and read, asks will fail until it is up", "error", err)
 		}
