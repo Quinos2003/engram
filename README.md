@@ -22,16 +22,18 @@ What it is not:
   forward pass at a time.
 - Not production-ready. See [Status](#status) and the next paragraph.
 
-> **Does it work yet? The store does. Its main idea does not hold up.** The
-> storage layers, model runtime, HTTP API and CLI are merged and tested. Reads
-> from segments were 4.6 to 28 times faster to the first token than reads from
-> text in one measurement, but a [study](research/compose/README.md) found they answer far less
-> accurately: 5% correct on lookups at 20 similar records against 99% for
-> text. The best fix found reaches 97% at 20 records and 74% at 200. Finding
-> the matching records and giving them to the model as text scored higher
-> than any segment method in that study. Segments are still the default read
-> mode in the code; treat them as an experiment. See
-> [What the study found](#what-the-study-found).
+> **Does it work yet? The store does. Its main idea does not hold up in the
+> form built here, on the data tested.** The storage layers, model runtime,
+> HTTP API and CLI are merged and tested. Reads from segments were 4.6 to 28
+> times faster to the first token than reads from text in one measurement,
+> but a [study](research/compose/README.md) found they answer far less
+> accurately on records that resemble each other: 5% correct on lookups at
+> 20 records against 99% for text. The best fix found reaches 94% at 20
+> records and 29% at 200 on its own, and 97% and 74% with a ranker that
+> always picks the right record. Given that same perfect ranker, handing the
+> matching record to the model as text scored higher than any segment
+> method. Segments are still the default read mode in the code; treat them
+> as an experiment. See [What the study found](#what-the-study-found).
 
 ## Contents
 
@@ -632,29 +634,37 @@ code and raw results. Qwen2.5 1.5B and 0.5B, CPU, one laptop, synthetic
 records. Figures below are the 1.5B model on lookup questions ("what is X's
 value"), percent correct.
 
-| Records | Text | Segments as built here | Segments, best fix | Best match alone, as text |
-| --- | --- | --- | --- | --- |
-| 20 | 99 | 5 | 97 | 100 |
-| 50 | 99 | 0 | 98 | 100 |
-| 200 | 88 | 0 | 74 | 100 |
+| Records | Text | Segments as built here | Segments, fixed prefix | Segments, fixed prefix, ranked record last | Best match alone, as text |
+| --- | --- | --- | --- | --- | --- |
+| 20 | 99 | 5 | 94 | 97 | 100 |
+| 50 | 99 | 0 | 67 | 98 | 100 |
+| 200 | 88 | 0 | 29 | 74 | 100 |
+
+The two right-hand columns use a ranker, and on this data it always ranked
+the right record first. They are upper bounds for a real ranker.
 
 - **Segments as built here fail on similar records.** Each segment was
-  encoded alone, so the model cannot tell which record a value belongs to
-  once several same-shaped records are composed. On unrelated records they
-  score 69% against 97% for text.
+  encoded alone. The likely reason is that the model then cannot tell which
+  record a value belongs to once several same-shaped records are composed;
+  the study shows the failure and does not establish the mechanism. On
+  unrelated records they score 69% against 97% for text.
 - **The rotation is not the cause.** With a single record the composed cache
   matches the plain prompt's logits within 1e-3.
-- **The best fix** encodes each record after a made-up prefix of other
-  records and composes the record a ranker picks last. It needs a ranker and
-  still falls with size.
+- **The fixed prefix** encodes each record after 16 made-up records of the
+  same shape, whose names are not shared with real records. That alone
+  gives 94% at 20 records and 29% at 200. Composing the record a ranker
+  picks last gives 97% and 74%, with a perfect ranker.
 - **Best match alone, as text** means ranking the records against the
   question and giving the model only the top one as text. It needs no
-  segments. Its first token takes about 0.2 s, not counting ranking time,
+  segments. Its first token takes 0.2 to 0.3 s, not counting ranking time,
   which was not measured.
-- **That column assumes the ranker is right**, which it always was on this
-  data. When the right record is ranked second, reading only the top record
-  scores 0%. Reading the top 3 still scores 100% when the right record is
-  among them. How often a real ranker puts it there was not measured.
+- **When the ranker is wrong, text depends on it more than segments do.**
+  With the right record ranked second, reading only the top record scores
+  0%, and reading the top 3 scores 100% because the right record is among
+  them. With a ranker made wrong on 30% of questions, at 20 records, fixed
+  segments score 94 to 98% and the top 3 as text 81%; at 50 and 200 records
+  the top 3 as text stay ahead. How often a real ranker puts the right
+  record in the top few was not measured.
 - **One cell has segments ahead:** on questions about a record that does not
   exist, fixed segments score 97% and best-match-as-text 95%, within noise.
 - **On the 0.5B model reading more records costs accuracy** in the harder
@@ -663,7 +673,7 @@ value"), percent correct.
   methods that did not help are in the study.
 
 What follows for engram: the speed numbers above describe a read path that
-gives wrong answers on the data it was built for. The study's recommendation
+gives wrong answers on records that resemble each other. The study's recommendation
 is to rank records, read the top 3 to 5 as text, and keep segments as an
 experiment. That read mode is not built.
 
