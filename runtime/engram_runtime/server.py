@@ -278,6 +278,13 @@ class Handler(BaseHTTPRequestHandler):
             # dropped, so it is not kept.
             raise Cancelled()
         srv.cache.put(key, seg)
+        if self._gone():
+            # The caller went away after the check above. Its drop, sent on
+            # another connection, may have run before the put and removed
+            # nothing. Its close was sent before that drop, so it is seen
+            # here, and the segment is taken out again.
+            srv.cache.drop([key])
+            raise Cancelled()
         self._send(200, frame, SEGMENT_TYPE)
 
     def _missing(self):
