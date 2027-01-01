@@ -385,6 +385,131 @@ func TestEncodeRejectsMalformedFrames(t *testing.T) {
 	}
 }
 
+// dropNote is a drop endpoint that records the keys it was asked to forget.
+func dropNote(t *testing.T, got *[]domain.SegmentKey, mu *sync.Mutex) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Keys []json.RawMessage `json:"keys"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		for _, k := range req.Keys {
+			*got = append(*got, readKey(t, k))
+		}
+		mu.Unlock()
+		io.WriteString(w, `{"dropped":1}`)
+	}
+}
+
+// The sidecar keeps a segment before it replies. When the reply cannot be
+// returned to the caller, the caller cannot store the segment, so the
+// adapter must make the sidecar forget it.
+func TestEncodeDropsASegmentItCouldNotReturn(t *testing.T) {
+	fp := testFP()
+	key := testKey("a", fp)
+	good := frame(t, testSegment(fp, 3, 1), dtypeFloat32)
+	other := fp
+	other.Model = "other"
+	cases := map[string]struct {
+		encode http.HandlerFunc
+		opts   []Option
+		want   error
+	}{
+		"malformed frame":  {reply(good[:len(good)-1]), nil, ErrFrame},
+		"over the limit":   {reply(frame(t, testSegment(fp, 5, 1), dtypeFloat32)), []Option{WithMaxSegmentTokens(4)}, ErrTooLarge},
+		"another model":    {reply(frame(t, testSegment(other, 3, 1), dtypeFloat32)), nil, domain.ErrFingerprint},
+		"no reply in time": {nil, []Option{WithTimeouts(0, 50*time.Millisecond, 0)}, context.DeadlineExceeded},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var dropped []domain.SegmentKey
+			var mu sync.Mutex
+			if tc.encode == nil {
+				tc.encode = hang(t)
+			}
+			c := (&fake{encode: tc.encode, drop: dropNote(t, &dropped, &mu)}).start(t, tc.opts...)
+			_, err := c.Encode(ctx, key, "x")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "may still hold") {
+				t.Errorf("a drop that worked is reported as failed: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !reflect.DeepEqual(dropped, []domain.SegmentKey{key}) {
+				t.Errorf("dropped %v, want %v", dropped, key)
+			}
+		})
+	}
+}
+
+func TestEncodeReportsADropThatFailed(t *testing.T) {
+	good := frame(t, testSegment(testFP(), 3, 1), dtypeFloat32)
+	c := (&fake{encode: reply(good[:20]), drop: sidecarError(500, "internal", "drop broke")}).start(t)
+	_, err := c.Encode(ctx, testKey("a", testFP()), "x")
+	var se *Error
+	if !errors.Is(err, ErrFrame) || !errors.As(err, &se) || se.Status != 500 || !strings.Contains(err.Error(), "may still hold") {
+		t.Fatalf("got %v, want the frame error and the drop error", err)
+	}
+}
+
+// A request the sidecar refused, or that never reached it, left nothing
+// behind, so there is nothing to drop.
+func TestEncodeThatWasRefusedDropsNothing(t *testing.T) {
+	key := testKey("a", testFP())
+	refusals := map[string]http.HandlerFunc{
+		"bad request": sidecarError(400, "bad_request", "no"),
+		"mismatch":    sidecarError(409, "fingerprint_mismatch", "no"),
+		"too large":   sidecarError(413, "too_large", "no"),
+		"internal":    sidecarError(500, "internal", "no"),
+		"rejected": func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotAcceptable)
+			io.WriteString(w, `{"error":{"code":"text_rejected","message":"no","rejected":[{"index":-1,"reason":"control_token"}]}}`)
+		},
+	}
+	for name, h := range refusals {
+		var drops atomic.Int64
+		f := &fake{encode: h, drop: func(w http.ResponseWriter, _ *http.Request) {
+			drops.Add(1)
+			io.WriteString(w, `{"dropped":0}`)
+		}}
+		if _, err := f.start(t).Encode(ctx, key, "x"); err == nil {
+			t.Errorf("%s: encode succeeded", name)
+		}
+		if n := drops.Load(); n != 0 {
+			t.Errorf("%s: dropped %d times", name, n)
+		}
+	}
+}
+
+// A caller that gives up mid-encode still has the segment dropped: the drop
+// does not run under the cancelled context.
+func TestCancelledEncodeStillDrops(t *testing.T) {
+	key := testKey("a", testFP())
+	started := make(chan struct{})
+	var dropped []domain.SegmentKey
+	var mu sync.Mutex
+	f := &fake{drop: dropNote(t, &dropped, &mu)}
+	f.encode = func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		close(started)
+		<-r.Context().Done()
+	}
+	c := f.start(t)
+	cctx, cancel := context.WithCancel(ctx)
+	go func() { <-started; cancel() }()
+	_, err := c.Encode(cctx, key, "x")
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "may still hold") {
+		t.Fatalf("got %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(dropped, []domain.SegmentKey{key}) {
+		t.Errorf("dropped %v", dropped)
+	}
+}
+
 func TestEncodeBoundsTheReply(t *testing.T) {
 	key := testKey("a", testFP())
 	// 5 tokens when the adapter allows 4
