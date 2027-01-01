@@ -43,7 +43,10 @@ resampling contexts.
    construction and the top 3 as text score 100% at 20, 50 and 200 records.
    With a ranker that puts the target at a random rank from 2 to 5 on 30%
    of questions, top 1 is 62 to 75%, top 3 is 81 to 91% and top 5 is 99 to
-   100%. Made-up-prefix segments with the ranker's top 3 composed last do
+   100%. These follow from the injected ranks, not from the reader: that
+   ranker leaves the target in the top 1 on 70% of questions, in the top 3
+   on 85% and in the top 5 always, so the top 5 contains the target by
+   construction. Made-up-prefix segments with the ranker's top 3 composed last do
    not depend on the target being in the top k, but they fall with size:
    under the forced ranks 93 to 94% at 20 records, 84 to 88% at 50, 56 to
    58% at 200. Top 3 as text is ahead of segments at 50 and 200 records
@@ -368,6 +371,15 @@ probability. Full text does not use the ranker. 216 questions per cell at
 20 records, 108 at 50, 72 at 200; Wilson intervals are in
 `results/summary.md` (about +/-4 points at 216 questions, +/-10 at 72).
 
+How to read the text columns: every injected ranker leaves the target at
+rank 5 or better, so the top-5 record set is the same for every ranker and
+that column is identical down each cell by construction; it says nothing
+about sensitivity to the ranker. The top-1 and top-3 columns are the
+injected chance that the target is in the set (90% and 95% for the 10%
+ranker, 70% and 85% for the 30% ranker) times the reader's accuracy when it
+is. What the table measures is that reader accuracy. The accuracy of a real
+system is the real ranker's recall at k times it.
+
 | records | ranker | top 1 as text | top 3 as text | top 5 as text | segments, top 1 last | segments, top 3 last | full text |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | template, 20 | right | 100 | 100 | 100 | 97 | 98 | 100 |
@@ -534,7 +546,11 @@ Default:
   - It is exactly as good as the ranker's recall at k. Top 1 scores 0%
     when the target is at rank 2; top 3 scores 100% then, and 81 to 91%
     when the target is at a random rank from 2 to 5 on 30% of questions;
-    top 5 scores 99 to 100% there. A ranker that drops the target from the
+    top 5 scores 99 to 100% there by construction: the injected ranker
+    never places the target below rank 5. The choice of k (3 to 5) depends
+    on the real ranker's recall at k, which is not measured; the injected
+    distribution is illustrative, and a ranker with a longer tail moves the
+    right k up. A ranker that drops the target from the
     top k loses the question, and how often a real ranker does that on
     real records is the next thing to measure.
   - Ranking cost is not measured.
