@@ -53,7 +53,7 @@ type Client struct {
 	base string
 	hc   *http.Client
 
-	shortTimeout     time.Duration // fingerprint, missing, health
+	shortTimeout     time.Duration // fingerprint, missing, drop, health
 	segmentTimeout   time.Duration // encode, load
 	generateTimeout  time.Duration
 	maxSegmentTokens int
@@ -80,7 +80,7 @@ func WithHTTPClient(hc *http.Client) Option { return func(c *Client) { c.hc = hc
 func WithToken(token string) Option { return func(c *Client) { c.token = token } }
 
 // WithTimeouts sets the limit for the short calls (fingerprint, missing,
-// health), for the calls that move one segment (encode, load) and for
+// drop, health), for the calls that move one segment (encode, load) and for
 // generate. Zero keeps the default.
 func WithTimeouts(short, segment, generate time.Duration) Option {
 	return func(c *Client) {
@@ -316,6 +316,36 @@ func (c *Client) Missing(ctx context.Context, keys []domain.SegmentKey) ([]domai
 		out = append(out, keys[i])
 	}
 	return out, nil
+}
+
+// Drop makes the sidecar forget the keys. One it does not hold, or that
+// names another model, is not an error.
+func (c *Client) Drop(ctx context.Context, keys []domain.SegmentKey) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	wk := make([]wireKey, len(keys))
+	for i, k := range keys {
+		if err := checkKey(k); err != nil {
+			return err
+		}
+		wk[i] = toWire(k)
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.shortTimeout)
+	defer cancel()
+	body, err := c.postJSON(ctx, "drop", "/v1/drop", map[string]any{"keys": wk}, maxJSONResponse)
+	if err != nil {
+		return err
+	}
+	// A reply that is not the drop reply means something else answered, so
+	// the keys cannot be taken as gone.
+	var w struct {
+		Dropped *int `json:"dropped"`
+	}
+	if err := json.Unmarshal(body, &w); err != nil || w.Dropped == nil || *w.Dropped < 0 || *w.Dropped > len(keys) {
+		return errors.New("sidecar: drop: bad reply")
+	}
+	return nil
 }
 
 // Load hands the sidecar a stored segment to keep under key. A segment or
