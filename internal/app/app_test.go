@@ -334,6 +334,59 @@ func TestHalfRangeIsReportedNotWorkedAround(t *testing.T) {
 	}
 }
 
+// With the real f16 codec and a runtime that returns a value above the
+// largest half (65504), the segment cannot be stored. The runtime must not
+// keep it: two reads in a row fail identically, and neither is answered
+// from the runtime's memory.
+func TestReadThatCannotStoreItsSegmentFailsTheSameWayEveryTime(t *testing.T) {
+	ctx := context.Background()
+	cfg := testConfig(t)
+	cfg.Codec = config.CodecF16
+	rt := newFakeRuntime()
+	rt.scale = 1000 // 'b' is 98, so the segment holds 98000 > 65504
+	a := open(t, cfg, Options{Runtime: rt})
+	mustPut(t, a, "x", "big")
+
+	var first string
+	for read := 1; read <= 2; read++ {
+		ans, err := a.Store().Ask(ctx, domain.AskRequest{Query: "q"})
+		if !errors.Is(err, kvcodec.ErrHalfRange) {
+			t.Fatalf("read %d: got %+v, %v", read, ans, err)
+		}
+		if p, ok := Classify(err); !ok || p.Code != "codec_range" {
+			t.Fatalf("read %d: classified as %+v %v", read, p, ok)
+		}
+		if read == 1 {
+			first = err.Error()
+		} else if err.Error() != first {
+			t.Fatalf("read %d failed differently:\n%s\n%s", read, first, err)
+		}
+		rt.mu.Lock()
+		held, drops := len(rt.held), rt.drops
+		rt.mu.Unlock()
+		if held != 0 || drops != read {
+			t.Fatalf("read %d: runtime holds %d segments after %d drops", read, held, drops)
+		}
+		if encodes, loads := rt.counts(); encodes != read || loads != 0 {
+			t.Fatalf("read %d: %d encodes, %d loads", read, encodes, loads)
+		}
+		if st, err := a.Stats(ctx); err != nil || st.SegmentBytes != 0 {
+			t.Fatalf("read %d: something was stored: %+v %v", read, st, err)
+		}
+	}
+	// Over HTTP both reads are the same reply too.
+	r1 := do(t, a, "POST", "/v1/ask", `{"query":"q"}`, apiToken)
+	r2 := do(t, a, "POST", "/v1/ask", `{"query":"q"}`, apiToken)
+	if r1.status != 500 || !strings.Contains(r1.body, "codec_range") || r1.status != r2.status || r1.body != r2.body {
+		t.Fatalf("http replies differ or are not codec_range:\n%d %s\n%d %s", r1.status, r1.body, r2.status, r2.body)
+	}
+	// A value inside the range is stored and kept as before.
+	rt.scale = 1
+	if ans := mustAsk(t, a, domain.AskRequest{}); ans.Text != "[big] q" || ans.Rebuilt != 1 {
+		t.Fatalf("in range: %+v", ans)
+	}
+}
+
 func TestSkippedRecordsAreReported(t *testing.T) {
 	ctx := context.Background()
 	a := open(t, testConfig(t), Options{})
