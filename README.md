@@ -22,12 +22,18 @@ What it is not:
   forward pass at a time.
 - Not production-ready. See [Status](#status) and the next paragraph.
 
-> **Does it work yet? Partly.** The storage layers are merged and tested. The
-> model runtime is merged. Reads from segments are 4.6 to 28 times faster to
-> the first token than reads from text in the one measurement so far, but
-> **they answer less accurately than text**, and that is not fixed. See
-> [Known problem](#known-problem-composed-segments-answer-less-accurately).
-> The binary, HTTP API and CLI are in review (PR #7); see [Running it](#running-it).
+> **Does it work yet? The store does. Its main idea does not hold up in the
+> form built here, on the data tested.** The storage layers, model runtime,
+> HTTP API and CLI are merged and tested. Reads from segments were 4.6 to 28
+> times faster to the first token than reads from text in one measurement,
+> but a [study](research/compose/README.md) found they answer far less
+> accurately on records that resemble each other: 5% correct on lookups at
+> 20 records against 99% for text. The best fix found reaches 94% at 20
+> records and 29% at 200 on its own, and 97% and 74% with a ranker that
+> always picks the right record. Given that same perfect ranker, handing the
+> matching record to the model as text scored higher than any segment
+> method. Segments are still the default read mode in the code; treat them
+> as an experiment. See [What the study found](#what-the-study-found).
 
 ## Contents
 
@@ -46,7 +52,7 @@ Byte layouts are in [docs/formats.md](docs/formats.md).
 
 ## Status
 
-Last updated 2027-01-01.
+Last updated 2027-01-02.
 
 | Part | Where | State |
 | --- | --- | --- |
@@ -56,15 +62,17 @@ Last updated 2027-01-01.
 | Record log, an LSM storage engine | `internal/adapters/outbound/lsm` | Merged (PR #3) |
 | Model runtime: Python sidecar and Go adapter | `runtime/`, `internal/adapters/outbound/sidecar` | Merged (PR #4) |
 | Skip records the runtime refuses, write-time text checks | `internal/core` | Merged (PR #5) |
-| Configuration, composition root, HTTP API, CLI | `internal/config`, `internal/app`, `internal/adapters/inbound/httpapi`, `cmd/engram` | In review (PR #7) |
-| Study of why composed segments answer worse | none | In progress on a local branch (`feat/compose`). Not pushed, no PR, no results. |
+| Configuration, composition root, HTTP API, CLI | `internal/config`, `internal/app`, `internal/adapters/inbound/httpapi`, `cmd/engram` | Merged (PR #7) |
+| Drop a segment from the runtime when it could not be stored | `runtime/`, `internal/core` | Merged (PR #8) |
+| Study of why composed segments answer worse | `research/compose` | Merged (PR #9) |
+| Retrieve-and-read as a read mode (rank records, read the best as text) | none | Not built. The study's recommended default. |
 | Retention (dropping old versions and their segments) | none | Not built |
 | Bearer token on the sidecar | `runtime/`, `internal/adapters/outbound/sidecar` | Merged (PR #4) |
-| Bearer token on the engram API | `internal/adapters/inbound/httpapi` | In review (PR #7) |
+| Bearer token on the engram API | `internal/adapters/inbound/httpapi` | Merged (PR #7) |
 | GPU, more than one forward pass at a time | none | Not built |
 
-On `main` today the store service runs only inside its tests, against fakes for
-the model. PR #7 wires the service to the real adapters.
+On `main` the binary wires the service to the real adapters; see
+[Running it](#running-it).
 
 ## The idea
 
@@ -120,7 +128,7 @@ other records. In a plain prompt, each record's keys and values in the deeper
 layers depend on every token before it. So a read from several segments is not
 the same computation as a read from text. This difference is the leading
 explanation for the
-[known problem](#known-problem-composed-segments-answer-less-accurately). It
+[known problem](#what-the-study-found). It
 has not been confirmed as the whole cause.
 
 ### Why that turns updates into bookkeeping
@@ -619,31 +627,55 @@ median of 3 runs (text: 2 runs).
 Building segments costs more than one text read of the same context (21.5 s
 against 6.5 s at 200 records), so segments pay back after about four reads.
 
-### Known problem: composed segments answer less accurately
+### What the study found
 
-**In the same measurement the segment path gave wrong answers.**
+The study is in [`research/compose`](research/compose/README.md), with its
+code and raw results. Qwen2.5 1.5B and 0.5B, CPU, one laptop, synthetic
+records. Figures below are the 1.5B model on lookup questions ("what is X's
+value"), percent correct.
 
-| | 20 records (want 1370) | 200 records (want 4700) |
-| --- | --- | --- |
-| Text | `1370`, right | `5218`, wrong |
-| Segments | `1185`, wrong | `The answer is 7667 rupees.`, wrong |
+| Records | Text | Segments as built here | Segments, fixed prefix | Segments, fixed prefix, ranked record last | Best match alone, as text |
+| --- | --- | --- | --- | --- | --- |
+| 20 | 99 | 5 | 94 | 97 | 100 |
+| 50 | 99 | 0 | 67 | 98 | 100 |
+| 200 | 88 | 0 | 29 | 74 | 100 |
 
-On eight unrelated test records, text was right on 8 of 8 questions and
-segments on 7 of 8. float16 segments gave the same eight answers as float32.
+The two right-hand columns use a ranker, and on this data it always ranked
+the right record first. They are upper bounds for a real ranker.
 
-What is known:
-
-- The rotation is not the cause. With a single record, the composed cache
+- **Segments as built here fail on similar records.** Each segment was
+  encoded alone. The likely reason is that the model then cannot tell which
+  record a value belongs to once several same-shaped records are composed;
+  the study shows the failure and does not establish the mechanism. On
+  unrelated records they score 69% against 97% for text.
+- **The rotation is not the cause.** With a single record the composed cache
   matches the plain prompt's logits within 1e-3.
-- With more than one record the two paths compute different things. A segment
-  was encoded after the prefix alone, so its keys and values never attended to
-  the records placed before it. In a plain prompt they would have.
-- Whether that explains all of the gap, and what to do about it, is not known.
-  A study is in progress on a local branch. Nothing is pushed and there are no
-  results.
+- **The fixed prefix** encodes each record after 16 made-up records of the
+  same shape, whose names are not shared with real records. That alone
+  gives 94% at 20 records and 29% at 200. Composing the record a ranker
+  picks last gives 97% and 74%, with a perfect ranker.
+- **Best match alone, as text** means ranking the records against the
+  question and giving the model only the top one as text. It needs no
+  segments. Its first token takes 0.2 to 0.3 s, not counting ranking time,
+  which was not measured.
+- **When the ranker is wrong, text depends on it more than segments do.**
+  With the right record ranked second, reading only the top record scores
+  0%, and reading the top 3 scores 100% because the right record is among
+  them. With a ranker made wrong on 30% of questions, at 20 records, fixed
+  segments score 94 to 98% and the top 3 as text 81%; at 50 and 200 records
+  the top 3 as text stay ahead. How often a real ranker puts the right
+  record in the top few was not measured.
+- **One cell has segments ahead:** on questions about a record that does not
+  exist, fixed segments score 97% and best-match-as-text 95%, within noise.
+- **On the 0.5B model reading more records costs accuracy** in the harder
+  test: top 1 scores 95%, top 3 72%.
+- Comparison and counting questions, entity-style records, deletes and the
+  methods that did not help are in the study.
 
-Until this is resolved, the speed numbers above describe a path that cannot be
-trusted to give the right answer.
+What follows for engram: the speed numbers above describe a read path that
+gives wrong answers on records that resemble each other. The study's recommendation
+is to rank records, read the top 3 to 5 as text, and keep segments as an
+experiment. That read mode is not built.
 
 ### Codec error (PR #2)
 
@@ -676,8 +708,12 @@ Apple M4 Pro, 1 KiB records, not tuned.
 
 ## Limits and open questions
 
-- **Accuracy.** Covered above. It is the open question that decides whether the
-  idea is useful.
+- **Accuracy.** Covered in [What the study found](#what-the-study-found).
+  Segment reads are the default mode and should not be trusted on records
+  that resemble each other.
+- **The study is narrow.** Two small models, synthetic records, a lexical
+  ranker that was never wrong on its own, and no measurement of ranking
+  cost or of a real ranker's hit rate.
 - **A segment is tied to one exact model.** Any change to weights, tokenizer,
   prefix, dtype or position scheme makes every segment unusable, and all of
   them are rebuilt from text.
@@ -751,8 +787,8 @@ Settings are in `runtime/README.md`.
 
 ### End to end
 
-The composition root, the HTTP API and the `engram` command are in review
-(PR #7, branch `feat/app`).
+The composition root, the HTTP API and the `engram` command are merged
+(PR #7).
 
 Three processes: the model sidecar (`runtime/`, Python), the engram server
 (Go), and the `engram` command as a client. `make demo` starts the first
