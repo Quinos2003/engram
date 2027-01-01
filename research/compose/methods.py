@@ -22,6 +22,7 @@ from model import ROOM, Runner, State
 SEP_TEXT = "---\n"
 STUB = "End of records. Answer the question using the records above.\n"
 DUMMY_SEED = 7
+FRESH_SEEDS = (7, 1, 2, 3)
 GENERIC = "Record 0: This line is a placeholder.\nRecord 0: This line is also a placeholder.\n"
 
 
@@ -94,20 +95,22 @@ class Cx:
             self._c[key] = self.r.encode(self.ids, before=before)
         return self._c[key]
 
-    def dummy_ids(self, which: str, count: int) -> list[int]:
-        """Token ids of `count` fixed made-up records, of this context's
-        kind ('same') or of another kind ('other'). They are the same for
-        every record and every context, so a segment encoded after them
-        still depends on nothing else in the store."""
+    def dummy(self, which, count: int) -> list[dict]:
+        """`count` fixed made-up records. `which` is 'same' (this context's
+        kind, names from the pool the real records use: the first version,
+        kept so its results can be reproduced), 'other' (another kind), or
+        ('fresh', seed): this context's kind, names from a pool no real
+        record uses. They are the same for every record and every context,
+        so a segment encoded after them depends on nothing else in the
+        store."""
+        if isinstance(which, tuple):
+            return data.records(which[1], self.kind, "dummy", count, fresh=True)
         other = {"template": "unrelated", "entity": "unrelated", "unrelated": "template"}
         kind = self.kind if which == "same" else other[self.kind]
-        return [t for x in data.records(DUMMY_SEED, kind, "dummy", count)
-                for t in self.r.eng.record_ids(x["text"])]
+        return data.records(DUMMY_SEED, kind, "dummy", count)
 
-    def dummy_values(self, which: str, count: int) -> list[str]:
-        other = {"template": "unrelated", "entity": "unrelated", "unrelated": "template"}
-        kind = self.kind if which == "same" else other[self.kind]
-        return [x["value"] for x in data.records(DUMMY_SEED, kind, "dummy", count)]
+    def dummy_ids(self, which, count: int) -> list[int]:
+        return [t for x in self.dummy(which, count) for t in self.r.eng.record_ids(x["text"])]
 
     def dummy_block(self, which: str, count: int):
         key = ("block", which, count)
@@ -371,7 +374,8 @@ def reread(pick: str, k: int):
 
 
 def only_text(pick: str, k: int):
-    """No segments at all: the prefix and the text of k chosen records."""
+    """Retrieve and read: no segments at all, the prefix and the text of k
+    chosen records."""
     def f(cx, q):
         idx = sorted(q["target"]) if pick == "target" else lexical_top(cx, q, k)
         return cx.r.text_state([cx.ids[i] for i in idx])
@@ -467,4 +471,15 @@ def registry(L: int) -> dict[str, Method]:
     ]
     ms += [Method(f"nb_dummy_16+target_at_{j}", ordered(("at", j), best), per_question=True)
            for j in (2, 4, 8)]
+    # added after review: retrieve-and-read with a real ranker, and made-up
+    # records whose names no real record uses, for four draws
+    ms += [Method(f"only_lex_{k}_text", only_text("lex", k), per_question=True) for k in (1, 2, 3)]
+    for seed in FRESH_SEEDS:
+        tag = "nb_fresh_16" if seed == DUMMY_SEED else f"nb_fresh_16_s{seed}"
+        k = (("fresh", seed), 16)
+        ms += [Method(tag, neighbour(k)),
+               Method(f"{tag}+target_last", ordered("target", k), per_question=True, note="oracle order"),
+               Method(f"{tag}+lex_last", ordered("lex", k), per_question=True)]
+    ms += [Method(f"nb_fresh_16+target_at_{j}", ordered(("at", j), (("fresh", DUMMY_SEED), 16)),
+                  per_question=True) for j in (2, 4)]
     return {m.name: m for m in ms}

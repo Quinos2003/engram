@@ -9,6 +9,8 @@ Cells:
   D  template, 50 records, lookups       short list, 12 contexts
   E  template, 200 records, lookups      segment methods only, 8 contexts
                                          (text and seg are in Part 1)
+  K  template, 50 records, compare       12 contexts
+  H  hard, 20 records, lookups           shared first names, reworded question
 
 usage: part2.py MODEL [cells] [scale] [methods]
 """
@@ -28,11 +30,20 @@ SCREEN = 8  # contexts on which every method runs in cell A
 SHORT = ["text", "seg", "nb_dummy_16", "nb_dummy_16+target_last", "nb_dummy_16+lex_last",
          "reread_lex_1"]
 AT = [f"nb_dummy_16+target_at_{j}" for j in (2, 4, 8)]
+FRESH = ["nb_fresh_16", "nb_fresh_16+target_last"]
+SEEDS = [f"nb_fresh_16_s{s}{t}" for s in (1, 2, 3) for t in ("", "+target_last")]
 LISTS = {
-    "A": SHORT + ["target_last", "lex_last", "nb_prev_4", "reread_lex_3"],
-    "C": ["text", "seg", "nb_dummy_16", "nb_dummy_16+lex_last", "reread_lex_3"],
-    "D": SHORT + ["lex_last", "nb_dummy_32"] + AT,
-    "E": SHORT[2:],
+    "A": SHORT + ["target_last", "lex_last", "nb_prev_4", "reread_lex_3", "only_lex_1_text",
+                  "nb_fresh_16+lex_last"] + FRESH + SEEDS,
+    "B": SHORT + ["only_lex_1_text"] + FRESH,
+    "F": SHORT + ["only_lex_1_text"] + FRESH,
+    "C": ["text", "seg", "nb_dummy_16", "nb_dummy_16+lex_last", "reread_lex_3", "only_lex_1_text",
+          "only_lex_2_text", "only_lex_3_text"] + FRESH,
+    "D": SHORT + ["lex_last", "nb_dummy_32"] + AT + ["only_lex_1_text", "nb_fresh_16+target_at_2",
+                                                     "nb_fresh_16+target_at_4"] + FRESH + SEEDS,
+    "E": SHORT[2:] + ["only_lex_1_text"] + FRESH,
+    "K": ["text", "seg", "only_lex_2_text"] + FRESH,
+    "H": ["text", "seg", "lex_last", "only_lex_1_text", "only_target_text", "nb_fresh_16+lex_last"] + FRESH,
 }
 
 # cell, group, kind, records, question types, contexts
@@ -43,6 +54,8 @@ CELLS = {
     "C": ("fam", "template", 20, ("compare", "absent", "present"), 24),
     "D": ("fam", "template", 50, ("lookup",), 12),
     "E": ("fam", "template", 200, ("lookup",), 8),
+    "K": ("fam", "template", 50, ("compare",), 12),
+    "H": ("hard", "hard", 20, ("lookup",), 24),
 }
 
 
@@ -56,11 +69,13 @@ def main():
     t0 = time.time()
     for cell in cells:
         group, kind, n, types, count = CELLS[cell]
-        nmax = dict((g, m) for g, _, m, _, _ in part1.GROUPS)[group]
+        nmax = {**{g: m for g, _, m, _, _ in part1.GROUPS}, "hard": 20}[group]
         for ctx in range(max(2, round(count * scale))):
             recs = data.records(SEED, kind, f"{group}:{ctx}", nmax)
             qs = part1.questions(group, recs, n)
             qs["lookup"] = qs["lookup"][:PER]
+            if "compare" in types and "compare" not in qs:
+                qs["compare"] = data.compares(SEED, recs, n, 12)
             r = r or Runner(name)
             ms = registry(r.L)
             names = only or ([m for m in ms if m not in AT] if cell == "A" and ctx < SCREEN
