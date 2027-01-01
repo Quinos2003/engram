@@ -51,7 +51,7 @@ it with `sidecar.WithToken(...)`.
 | `ENGRAM_SIDECAR_TOKEN` | none, required | bearer token every request must carry |
 | `ENGRAM_MAX_CONNECTIONS` | `16` | open connections; more get 503 |
 | `ENGRAM_ALLOW_DOWNLOAD` | unset | `1` lets the model be downloaded; otherwise only the local cache is used |
-| `ENGRAM_VERBOSE` | unset | `1` logs each request |
+| `ENGRAM_VERBOSE` | unset | `1` logs each request, and each connection closed because the client went away or a reply could not be written |
 
 The model runs on CPU in float32.
 

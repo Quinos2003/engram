@@ -23,11 +23,13 @@ import base64
 import binascii
 import hmac
 import json
+import logging
 import os
 import select
 import socket
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import wire
@@ -51,6 +53,12 @@ TOKEN_ENV = "ENGRAM_SIDECAR_TOKEN"
 INSECURE_ENV = "ENGRAM_INSECURE_NO_TOKEN"
 _LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 _STATUS = {"too_large": 413, "fingerprint_mismatch": 409}
+
+# What the sidecar says about its own faults. A line names the method, the
+# route, a status and an exception type, and a fault adds the stack. It never
+# holds a header, a token, a request body, record text, a key or an
+# exception's message, since a message can quote any of those.
+log = logging.getLogger(__name__)
 
 
 def parse_key(obj):
@@ -98,6 +106,7 @@ class Handler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
     def _send(self, status: int, body: bytes, ctype: str) -> None:
+        self._status = status
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -199,10 +208,24 @@ class Handler(BaseHTTPRequestHandler):
         cannot be written, because the client has gone, closes the
         connection. That includes the error replies written by _dispatch's
         own handlers, which its try cannot cover."""
+        self._status = None  # the status of the reply, once one is being written
+        self._known = self.path in routes
         try:
             self._dispatch(routes)
-        except OSError:  # broken pipe, reset, timeout
-            self.close_connection = True
+        except OSError as e:  # broken pipe, reset, timeout
+            self._closed(e)
+
+    def _where(self) -> str:
+        """Method and route for a log line. A path that is not a route is
+        the client's own text, so it is not repeated."""
+        return f"{self.command} {self.path if self._known else '(no such route)'}"
+
+    def _closed(self, e: BaseException) -> None:
+        """Close the connection: the client went away or a reply could not
+        be written."""
+        self.close_connection = True
+        log.debug("%s: connection closed, status %s, %s",
+                  self._where(), self._status or "not sent", type(e).__name__)
 
     def _dispatch(self, routes) -> None:
         self._body_read = False
@@ -220,11 +243,15 @@ class Handler(BaseHTTPRequestHandler):
             self._error(e.status, e.code, str(e))
         except wire.WireError as e:
             self._error(_STATUS.get(e.code, 400), e.code, str(e))
-        except Cancelled:
-            self.close_connection = True
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            self.close_connection = True
+        except Cancelled as e:
+            self._closed(e)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError) as e:
+            self._closed(e)
         except Exception as e:  # noqa: BLE001 - last resort, keep the server up
+            # the stack without the exception's message, which could quote
+            # the request
+            log.error("%s: status 500, %s\n%s", self._where(), type(e).__name__,
+                      "".join(traceback.format_tb(e.__traceback__)).rstrip())
             self._error(500, "internal", f"{type(e).__name__}: {e}")
 
     def do_GET(self):
@@ -447,6 +474,13 @@ def main() -> None:
     limits.max_record_tokens = env_int("ENGRAM_MAX_RECORD_TOKENS", limits.max_record_tokens)
     limits.max_context_tokens = env_int("ENGRAM_MAX_CONTEXT_TOKENS", limits.max_context_tokens)
     limits.max_new_tokens = env_int("ENGRAM_MAX_NEW_TOKENS", limits.max_new_tokens)
+    verbose = os.environ.get("ENGRAM_VERBOSE") == "1"
+    # faults always reach stderr; the debug lines only when asked for, and
+    # only this package's, not every library's
+    logging.basicConfig(level=logging.WARNING,
+                        format="engram-runtime: %(levelname)s %(message)s")
+    if verbose:
+        logging.getLogger(__package__).setLevel(logging.DEBUG)
     name = os.environ.get("ENGRAM_MODEL") or DEFAULT_MODEL
     engine = Engine(name, limits, allow_download=os.environ.get("ENGRAM_ALLOW_DOWNLOAD") == "1")
     server = Server(
@@ -457,7 +491,7 @@ def main() -> None:
         port=env_int("ENGRAM_PORT", DEFAULT_PORT),
         cache_bytes=env_int("ENGRAM_CACHE_BYTES", DEFAULT_CACHE_BYTES),
         hold_seconds=env_int("ENGRAM_HOLD_SECONDS", DEFAULT_HOLD_SECONDS),
-        verbose=os.environ.get("ENGRAM_VERBOSE") == "1",
+        verbose=verbose,
     )
     host, port = server.server_address[:2]
     print(f"engram-runtime: {name} on http://{host}:{port} key {engine.key.hex()} "
