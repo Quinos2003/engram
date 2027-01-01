@@ -3,15 +3,15 @@ and a question" to the first answer token, and bytes stored.
 
 The clock covers composing, whatever the method recomputes, and one forward
 of the question. Segments are already in memory (the sidecar's warm case).
-The text path is a full pass over the records. Median of 3 runs at 20
-records and of 2 at 200, after one warm-up run.
+The text path is a full pass over the records. Fastest of 5 runs at 20
+records and of 3 at 200, after one warm-up run: the machine was shared
+while this ran, and the fastest run is the one least disturbed.
 
 usage: timing.py MODEL
 """
 
 import json
 import os
-import statistics
 import sys
 import time
 
@@ -20,7 +20,7 @@ from harness import RESULTS, SEED
 from methods import Cx, registry, split_points
 from model import Runner
 
-REPS = {20: 3, 200: 2}
+REPS = {20: 5, 200: 3}
 SIZES = (20, 200)
 # methods whose read path differs; the write-time variants (nb_prev_*,
 # nb_dummy_*) and the reorderings read exactly like plain composition
@@ -67,7 +67,7 @@ def main():
                 st = r.text_state(cx.ids) if m.build.__name__ == "text" else m.build(cx, q)
                 r.first_logits(st, qids)
                 times.append(time.perf_counter() - t)
-            res["methods"][m.name] = statistics.median(times[1:])  # first run warms up
+            res["methods"][m.name] = min(times[1:])  # first run warms up
             print(n, m.name, f"{res['methods'][m.name] * 1000:.0f} ms", flush=True)
         per_token = 2 * r.L * r.nkv * r.D * 4
         res["bytes"] = {"kv_per_token": per_token, "hidden_per_token": r.hidden * 4,

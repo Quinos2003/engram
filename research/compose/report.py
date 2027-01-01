@@ -201,7 +201,8 @@ def part2(model):
     p("### Every method (template records, 20 per context, lookups)")
     p()
     p("`vs seg` is the paired difference to plain composition in points. First-token times are "
-      "medians of 3 with the segments already in memory; the text row is a full pass.")
+      "the fastest of several runs with the segments already in memory; the text row is a full pass. "
+      "Write-time and reordering variants read exactly like `seg` and are not timed separately.")
     p()
     order = []
     for x in rows:
