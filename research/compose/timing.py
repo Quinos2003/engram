@@ -3,7 +3,8 @@ and a question" to the first answer token, and bytes stored.
 
 The clock covers composing, whatever the method recomputes, and one forward
 of the question. Segments are already in memory (the sidecar's warm case).
-The text path is a full pass over the records. Median of REPS runs.
+The text path is a full pass over the records. Median of 3 runs at 20
+records and of 2 at 200, after one warm-up run.
 
 usage: timing.py MODEL
 """
@@ -19,8 +20,14 @@ from harness import RESULTS, SEED
 from methods import Cx, registry, split_points
 from model import Runner
 
-REPS = 3
+REPS = {20: 3, 200: 2}
 SIZES = (20, 200)
+# methods whose read path differs; the write-time variants (nb_prev_*,
+# nb_dummy_*) and the reorderings read exactly like plain composition
+TIMED = ["text", "seg", "sep", "repeat_q", "lex_last", "nb_dummy_16", "nb_dummy_16+lex_last",
+         "pfx_dummy_16", "rc_first_1", "rc_first_2", "rc_first_4", "rc_first_8", "rc_dev_1",
+         "rc_dev_5", "rc_dev_10", "rc_dev_20", "rc_dev_40", "rc_dev_80", "bridge_stub",
+         "bridge_ids", "bridge_keys", "reread_lex_1", "reread_lex_3", "reread_attn_1"]
 
 
 def main():
@@ -29,7 +36,8 @@ def main():
     r = Runner(name)
     ms = registry(r.L)
     recs_all = data.records(SEED, "template", "fam:0", 200)
-    out = {"model": name, "sizes": {}}
+    # other work on the machine stretches every number here
+    out = {"model": name, "load_average_at_start": os.getloadavg()[0], "sizes": {}}
     for n in SIZES:
         recs = recs_all[:n]
         cx = Cx(r, recs, keep=tuple(split_points(r.L)), kind="template")
@@ -37,22 +45,24 @@ def main():
         tokens = len(cx.flat)
         res = {"record_tokens": tokens, "methods": {}, "write": {}}
         # write time, per context
-        for label, fn in (("plain", lambda: r.encode(cx.ids)),
-                          ("nb_dummy_16", lambda: r.encode(cx.ids, after=cx.dummy_ids("same", 16))),
-                          ("nb_prev_4", lambda: Cx(r, recs, kind="template").nb(4))):
+        writes = [("plain", lambda: r.encode(cx.ids)),
+                  ("nb_dummy_16", lambda: r.encode(cx.ids, after=cx.dummy_ids("same", 16)))]
+        if n <= 20:  # one record at a time, slow at 200
+            writes.append(("nb_prev_4", lambda: Cx(r, recs, kind="template").nb(4)))
+        for label, fn in writes:
             fn()
             t = time.perf_counter()
             fn()
             res["write"][label] = time.perf_counter() - t
         cx.segs
         for m in ms.values():
-            if (only and m.name not in only) or m.name.startswith(("rc_oracle", "only_")):
+            if m.name not in (only or TIMED) and not m.name.startswith(("upper_ctx", "lower_ctx")):
                 continue
             if m.name.startswith("nb_"):
                 m.build(cx, q)  # write-time work, not read-time
             qids = r.query_ids(m.wrap(q["q"]))
             times = []
-            for rep in range(REPS + 1):
+            for rep in range(REPS[n] + 1):
                 t = time.perf_counter()
                 st = r.text_state(cx.ids) if m.build.__name__ == "text" else m.build(cx, q)
                 r.first_logits(st, qids)
