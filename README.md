@@ -79,7 +79,7 @@ the model. PR #7 wires the service to the real adapters.
 | KV cache | See below. |
 | Segment | The KV cache for the tokens of one record version, computed by one model. |
 | Fingerprint | Everything a segment depends on: model, weights revision, tokenizer, prompt prefix, dtype, position scheme, tensor shape. |
-| Runtime | The model, as the core sees it: a port with five calls. |
+| Runtime | The model, as the core sees it: a port with six calls. |
 | Sidecar | The Python process that implements the runtime. |
 
 ### What a KV cache is
@@ -294,10 +294,20 @@ flowchart TD
     C -- "yes" --> D["Runtime.Load: runtime now holds K"]
     C -- "no" --> E["Runtime.Encode from the record text"]
     E --> F{"Fingerprint matches, sizes valid?"}
-    F -- "no" --> X
+    F -- "no" --> Y["Runtime.Drop K, then fail the read"]
     F -- "yes" --> G["Codec.Encode, then SegmentStore.Put"]
-    G --> H["Runtime holds K. Count one rebuild"]
+    G -- "either fails" --> Y
+    G -- "stored" --> H["Runtime holds K. Count one rebuild"]
 ```
+
+The runtime keeps a segment as soon as it has built it, before the service
+has stored it. If the service then cannot store it (the fingerprint or the
+sizes are wrong, the codec refuses it, or the segment store fails the
+write), it tells the runtime to drop the key before it fails the read. The
+runtime therefore never holds a segment that is not stored, and the same
+read fails the same way until its cause is fixed, whatever the runtime's
+cache held. The drop runs even when the read was cancelled. If the drop
+itself fails, the error carries both causes.
 
 Steps:
 
@@ -311,7 +321,9 @@ Steps:
 5. Ask the runtime which keys it lacks. It keeps decoded segments in its own
    memory, so a segment it already holds costs nothing.
 6. For each key it lacks, load from the segment store, or build from text if
-   the stored copy is missing, corrupt, or from another model.
+   the stored copy is missing, corrupt, or from another model. A segment
+   that was built but could not be stored is dropped from the runtime and
+   the read fails.
 7. Generate. If the runtime evicted a segment between steps 5 and 7, repeat
    steps 5 to 7 once. A second failure is an error.
 
@@ -542,6 +554,7 @@ it. The model runs on CPU in float32. The default model is
 | `Encode` | `POST /v1/encode` | Runs one record after the prefix, keeps the segment under the key, returns it. |
 | `Missing` | `POST /v1/missing` | Says which keys it does not hold. |
 | `Load` | `POST /v1/load` | Takes a stored segment back under a key. |
+| `Drop` | `POST /v1/drop` | Forgets the named keys. One it does not hold is not an error. |
 | `Generate` | `POST /v1/generate` | Answers from an ordered list of keys, or from a list of texts. Never both. Greedy decoding. |
 
 **Fingerprint.** It covers:
@@ -982,11 +995,10 @@ next time an ask needs it, which costs one model pass per record version.
 `f16` stores half-precision values and fails, rather than store something
 else, when a value is beyond the half range (about 65504). The ask then
 answers `codec_range`. Nothing is written in the segment's place and
-engram does not fall back to another codec. The sidecar may still hold the
-segment it built in memory, so later asks can succeed until it is evicted
-or the sidecar restarts, and then fail the same way again; switch to `f32`
-or `q8` as above. Asks with `--mode text` do not use segments and keep
-working.
+engram does not fall back to another codec. The sidecar is told to drop the
+segment it built, so the ask fails the same way every time until the codec
+is changed; switch to `f32` or `q8` as above. Asks with `--mode text` do
+not use segments and keep working.
 
 #### When something is wrong
 
