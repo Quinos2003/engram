@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -480,6 +481,76 @@ func TestEncodeThatWasRefusedDropsNothing(t *testing.T) {
 		if n := drops.Load(); n != 0 {
 			t.Errorf("%s: dropped %d times", name, n)
 		}
+	}
+}
+
+// The sidecar answered the encode with a segment of another fingerprint, so
+// the adapter asks for the fingerprint again. If that fails, the segment
+// was still built and kept, and nothing of it reaches the caller.
+func TestEncodeDropsWhenTheFingerprintRefreshFails(t *testing.T) {
+	fp := testFP()
+	key := testKey("a", fp)
+	other := fp
+	other.Model = "other"
+	var dropped []domain.SegmentKey
+	var mu sync.Mutex
+	f := &fake{encode: reply(frame(t, testSegment(other, 3, 1), dtypeFloat32)), drop: dropNote(t, &dropped, &mu)}
+	c := f.start(t)
+	if _, err := c.Fingerprint(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.fingerprint = sidecarError(500, "internal", "fingerprint broke")
+	f.mu.Unlock()
+	_, err := c.Encode(ctx, key, "x")
+	var se *Error
+	if !errors.As(err, &se) || se.Status != 500 || !strings.Contains(se.Message, "fingerprint broke") {
+		t.Fatalf("got %v, want the refresh failure", err)
+	}
+	if strings.Contains(err.Error(), "may still hold") {
+		t.Errorf("a drop that worked is reported as failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(dropped, []domain.SegmentKey{key}) {
+		t.Errorf("dropped %v, want %v", dropped, key)
+	}
+}
+
+// refuseDial fails every request to one path the way a dial to a sidecar
+// that is not running fails, and records every path asked for.
+type refuseDial struct {
+	path string
+	mu   sync.Mutex
+	seen []string
+}
+
+func (r *refuseDial) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	r.seen = append(r.seen, req.URL.Path)
+	r.mu.Unlock()
+	if req.URL.Path == r.path {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// An encode that never reached the sidecar left nothing there. A drop
+// would only fail the same way and bury the real error.
+func TestEncodeThatCouldNotDialDropsNothing(t *testing.T) {
+	rt := &refuseDial{path: "/v1/encode"}
+	c := (&fake{}).start(t, WithHTTPClient(&http.Client{Transport: rt}))
+	if _, err := c.Fingerprint(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Encode(ctx, testKey("a", testFP()), "x")
+	if !errors.Is(err, ErrUnavailable) || strings.Contains(err.Error(), "may still hold") {
+		t.Fatalf("got %v, want only ErrUnavailable", err)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if !reflect.DeepEqual(rt.seen, []string{"/v1/fingerprint", "/v1/encode"}) {
+		t.Errorf("requests were %v, want no drop", rt.seen)
 	}
 }
 
