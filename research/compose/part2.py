@@ -32,18 +32,20 @@ SHORT = ["text", "seg", "nb_dummy_16", "nb_dummy_16+target_last", "nb_dummy_16+l
 AT = [f"nb_dummy_16+target_at_{j}" for j in (2, 4, 8)]
 FRESH = ["nb_fresh_16", "nb_fresh_16+target_last"]
 SEEDS = [f"nb_fresh_16_s{s}{t}" for s in (1, 2, 3) for t in ("", "+target_last")]
+WRONG = [f"{m}@{how}" for how in ("lex", "r2", "r3", "n10", "n30")
+         for m in ("top1_text", "top3_text", "fresh_top1_last", "fresh_top3_last")]
 LISTS = {
     "A": SHORT + ["target_last", "lex_last", "nb_prev_4", "reread_lex_3", "only_lex_1_text",
-                  "nb_fresh_16+lex_last"] + FRESH + SEEDS,
+                  "nb_fresh_16+lex_last"] + FRESH + SEEDS + WRONG,
     "B": SHORT + ["only_lex_1_text"] + FRESH,
     "F": SHORT + ["only_lex_1_text"] + FRESH,
     "C": ["text", "seg", "nb_dummy_16", "nb_dummy_16+lex_last", "reread_lex_3", "only_lex_1_text",
           "only_lex_2_text", "only_lex_3_text"] + FRESH,
     "D": SHORT + ["lex_last", "nb_dummy_32"] + AT + ["only_lex_1_text", "nb_fresh_16+target_at_2",
-                                                     "nb_fresh_16+target_at_4"] + FRESH + SEEDS,
-    "E": SHORT[2:] + ["only_lex_1_text"] + FRESH,
+                                                     "nb_fresh_16+target_at_4"] + FRESH + SEEDS + WRONG,
+    "E": SHORT[2:] + ["only_lex_1_text"] + FRESH + WRONG,
     "K": ["text", "seg", "only_lex_2_text"] + FRESH,
-    "H": ["text", "seg", "lex_last", "only_lex_1_text", "only_target_text", "nb_fresh_16+lex_last"] + FRESH,
+    "H": ["text", "seg", "lex_last", "only_lex_1_text", "only_target_text", "nb_fresh_16+lex_last"] + FRESH + WRONG,
 }
 
 # cell, group, kind, records, question types, contexts
@@ -78,8 +80,8 @@ def main():
                 qs["compare"] = data.compares(SEED, recs, n, 12)
             r = r or Runner(name)
             ms = registry(r.L)
-            names = only or ([m for m in ms if m not in AT] if cell == "A" and ctx < SCREEN
-                             else LISTS.get(cell, SHORT))
+            names = only or ([m for m in ms if m not in AT and "@" not in m] + WRONG
+                             if cell == "A" and ctx < SCREEN else LISTS.get(cell, SHORT))
             todo = [(m, t) for m in names for t in types
                     if not log.has(cell=cell, ctx=ctx, method=m, type=t)]
             if not todo:

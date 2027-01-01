@@ -382,6 +382,51 @@ def only_text(pick: str, k: int):
     return f
 
 
+def ranking(cx, q, how: str) -> list[int]:
+    """Record indices, best first, from a ranker that may be wrong.
+      "lex"   the lexical ranker as it is (on this data: target first)
+      "r2", "r3"    fault injection: the target forced to rank 2 or 3, the
+                    places above it taken by the next-best lexical matches
+                    (ties broken by nearness in store order)
+      "n10", "n30"  with that probability in percent the target is put at
+                    a random rank from 2 to 5; otherwise as "lex" """
+    s = lexical_scores(cx, q)
+    t = q["target"][0]
+    base = sorted(range(cx.n), key=lambda i: (-s[i], abs(i - t)))
+    if how == "lex":
+        return base
+    others = [i for i in base if i != t]
+    if how[0] == "r":
+        j = int(how[1:])
+    else:
+        rng = data._rng("noisy", how, cx.recs[0]["text"], q["q"])
+        if rng.random() >= int(how[1:]) / 100:
+            return base
+        j = rng.randint(2, 5)
+    return others[:j - 1] + [t] + others[j - 1:]
+
+
+def ranked_text(how: str, k: int):
+    """Retrieve and read with the given ranker: the text of its top k."""
+    def f(cx, q):
+        return cx.r.text_state([cx.ids[i] for i in sorted(ranking(cx, q, how)[:k])])
+    return f
+
+
+def ranked_segments(how: str, k: int):
+    """Made-up-prefix segments in store order, with the ranker's top k
+    moved to the end, best last."""
+    def f(cx, q):
+        top = ranking(cx, q, how)[:k]
+        segs = cx.nb((("fresh", DUMMY_SEED), 16))
+        rest = [i for i in range(cx.n) if i not in top]
+        return cx.r.compose([segs[i] for i in rest + top[::-1]])
+    return f
+
+
+RANKERS = ("r2", "r3", "n10", "n30")
+
+
 def kscale(c):
     """Multiply the record keys by c: sharper attention among record tokens
     and more of it relative to the prefix and the question."""
@@ -482,4 +527,10 @@ def registry(L: int) -> dict[str, Method]:
                Method(f"{tag}+lex_last", ordered("lex", k), per_question=True)]
     ms += [Method(f"nb_fresh_16+target_at_{j}", ordered(("at", j), (("fresh", DUMMY_SEED), 16)),
                   per_question=True) for j in (2, 4)]
+    # a ranker that is wrong: see ranking()
+    for how in ("lex",) + RANKERS:
+        ms += [Method(f"top1_text@{how}", ranked_text(how, 1), per_question=True),
+               Method(f"top3_text@{how}", ranked_text(how, 3), per_question=True),
+               Method(f"fresh_top1_last@{how}", ranked_segments(how, 1), per_question=True),
+               Method(f"fresh_top3_last@{how}", ranked_segments(how, 3), per_question=True)]
     return {m.name: m for m in ms}
