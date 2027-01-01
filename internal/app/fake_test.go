@@ -20,6 +20,7 @@ type fakeRuntime struct {
 	held    map[domain.SegmentKey]string
 	encodes int
 	loads   int
+	drops   int // held segments Drop removed
 	// scale multiplies every tensor value. A large one makes values the
 	// f16 codec cannot hold.
 	scale float32
@@ -84,6 +85,18 @@ func (f *fakeRuntime) Load(_ context.Context, key domain.SegmentKey, seg domain.
 	}
 	f.loads++
 	f.held[key] = string(b)
+	return nil
+}
+
+func (f *fakeRuntime) Drop(_ context.Context, keys []domain.SegmentKey) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, k := range keys {
+		if _, ok := f.held[k]; ok {
+			f.drops++
+		}
+		delete(f.held, k)
+	}
 	return nil
 }
 

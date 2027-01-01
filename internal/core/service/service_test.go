@@ -89,6 +89,10 @@ type fakeRT struct {
 	stray   bool   // Missing also reports a key nobody asked for
 	refuse  string // any text containing this is rejected
 	badSeg  bool
+
+	drops      []domain.SegmentKey // every key Drop was asked to forget
+	dropErr    error               // Drop fails with this and forgets nothing
+	dropCtxErr error               // the state of the context the last Drop was given
 }
 
 func (f *fakeRT) Fingerprint(context.Context) (domain.Fingerprint, error) { return f.fp, nil }
@@ -122,6 +126,17 @@ func (f *fakeRT) Load(_ context.Context, key domain.SegmentKey, seg domain.Segme
 	}
 	f.loads++
 	f.held[key] = seg
+	return nil
+}
+func (f *fakeRT) Drop(ctx context.Context, keys []domain.SegmentKey) error {
+	f.drops = append(f.drops, keys...)
+	f.dropCtxErr = ctx.Err()
+	if f.dropErr != nil {
+		return f.dropErr
+	}
+	for _, k := range keys {
+		delete(f.held, k)
+	}
 	return nil
 }
 func (f *fakeRT) Generate(_ context.Context, req ports.GenerateRequest) (ports.Generation, error) {
