@@ -1,7 +1,6 @@
 .env
 /bin/
 /data/
-/.tokens/
 *.sst
 *.wal
 __pycache__/
