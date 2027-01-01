@@ -232,6 +232,9 @@ sentence each (`Record N: <name>'s account limit is <amount> rupees.`), the
 question asks for one record's amount, 12 new tokens at most. Times are the
 sidecar's own `first_token_ns`, median of 3 runs (text: 2 runs).
 
+These numbers were measured before the review fixes (the bearer token, and
+validation moved outside the model lock) and have not been re-measured.
+
 | | 20 records | 200 records |
 | --- | --- | --- |
 | context tokens | 423 | 4138 |
