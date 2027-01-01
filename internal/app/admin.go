@@ -2,9 +2,6 @@ package app
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/Quinos2003/engram/internal/adapters/inbound/httpapi"
@@ -67,31 +64,11 @@ func (a *App) Stats(ctx context.Context) (httpapi.Stats, error) {
 	if s.SegmentBytes, err = a.segs.TotalBytes(); err != nil {
 		return httpapi.Stats{}, err
 	}
-	if s.Tables, err = a.countTables(); err != nil {
-		return httpapi.Stats{}, err
-	}
+	s.Tables = a.log.Tables()
 	if err := a.log.BackgroundError(); err != nil {
 		s.BackgroundError = err.Error()
 	}
 	return s, nil
-}
-
-// countTables counts the record log's table files. The log has no call for
-// this, so the count comes from its directory: the log deletes files its
-// manifest does not name, on open and after each merge, so what is there is
-// what is live, give or take a merge in progress.
-func (a *App) countTables() (int, error) {
-	entries, err := os.ReadDir(filepath.Join(a.cfg.DataDir, recordsDir))
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, e := range entries {
-		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".sst") {
-			n++
-		}
-	}
-	return n, nil
 }
 
 // Verify reads and checks every block of the record log.
