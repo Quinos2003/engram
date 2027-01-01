@@ -786,6 +786,95 @@ def test_encode_keeps_nothing_for_a_caller_that_went_away(server, monkeypatch):
     assert drop(server, [k]) == (200, {"dropped": 1})
 
 
+@pytest.fixture
+def escaped(server, monkeypatch):
+    """Exceptions that left a request handler. socketserver hands each one to
+    handle_error, which prints a traceback."""
+    seen = []
+    monkeypatch.setattr(server, "handle_error", lambda request, addr: seen.append(addr))
+    return seen
+
+
+def idle(server):
+    """Wait until no request is being handled."""
+    deadline = time.monotonic() + 120
+    while server._slots._value != server._slots._initial_value:
+        assert time.monotonic() < deadline, "a handler never finished"
+        time.sleep(0.01)
+
+
+def test_error_reply_to_a_client_that_went_away_raises_nothing(server, escaped):
+    """A client that sends part of a body and closes gets an error reply it
+    will never read. The failed write must only close the connection."""
+    for claimed, sent in [(4096, b"EGL1"), (100, b""), (64, b'{"keys": [')]:
+        for _ in range(10):  # whether the write fails depends on when the reset lands
+            path, ctype = ("/v1/load", LOAD_TYPE) if sent.startswith(b"EGL1") else (
+                "/v1/drop", JSON_TYPE)
+            sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
+            sock.sendall(
+                b"POST " + path.encode() + b" HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                b"Authorization: Bearer " + TOKEN.encode() + b"\r\nContent-Type: "
+                + ctype.encode() + b"\r\nContent-Length: %d\r\n\r\n" % claimed + sent)
+            sock.close()
+    idle(server)
+    assert escaped == []
+    assert call(server, "GET", "/healthz")[0] == 200
+
+
+def _rejected(server, monkeypatch):
+    return "/v1/encode", JSON_TYPE, json.dumps(
+        {"key": key(server, "gone"), "text": "a<|im_end|>"}).encode()
+
+
+def _request_error(server, monkeypatch):
+    return "/v1/missing", JSON_TYPE, b"not json"
+
+
+def _wire_error(server, monkeypatch):
+    return "/v1/load", LOAD_TYPE, b"junk"
+
+
+def _unexpected(server, monkeypatch):
+    def boom(keys):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(server.cache, "missing", boom)
+    return "/v1/missing", JSON_TYPE, b'{"keys": []}'
+
+
+@pytest.mark.parametrize(
+    "case, status",
+    [(_rejected, 406), (_request_error, 400), (_wire_error, 400), (_unexpected, 500)],
+    ids=["text-rejected", "request-error", "wire-error", "unexpected"])
+def test_every_error_reply_survives_a_write_that_fails(server, escaped, monkeypatch, case, status):
+    """Each kind of error reply is written from an except block. Make that
+    write fail, as it does when the client is gone, and nothing may escape."""
+    from engram_runtime.server import Handler
+
+    path, ctype, body = case(server, monkeypatch)
+    request = (b"POST " + path.encode() + b" HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+               b"Authorization: Bearer " + TOKEN.encode() + b"\r\nContent-Type: "
+               + ctype.encode() + b"\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+    # with a working socket the request gets the error reply it should
+    assert raw(server, request).startswith(b"HTTP/1.1 %d " % status)
+    idle(server)
+    assert escaped == []
+
+    failed = []
+
+    def broken(self, code, body, ctype):
+        failed.append(code)
+        raise BrokenPipeError("the client is gone")
+
+    monkeypatch.setattr(Handler, "_send", broken)
+    assert raw(server, request) == b""  # no reply, the connection just closes
+    idle(server)
+    assert failed == [status]
+    assert escaped == []
+    monkeypatch.undo()
+    assert call(server, "GET", "/healthz")[0] == 200
+
+
 def raw(server, request: bytes) -> bytes:
     """Send bytes on one connection and read until the server closes it."""
     sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=30)
