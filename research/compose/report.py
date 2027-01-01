@@ -379,7 +379,7 @@ def part3(model):
         return
     p(f"## Part 3, {model}: updates and deletes")
     p()
-    p("Template records, 20 per context. Each cell is percent of cases with a 95% interval.")
+    p("Template records, 20 per context. Each cell is the count of cases, then the percent with a 95% interval.")
     p()
     methods = []
     for x in rows:
@@ -391,7 +391,7 @@ def part3(model):
         for m in methods:
             g = [[int(fn(o, w, b, bs)) for o, w, b, bs in zip(x["out"], x["want"], x["banned"], x["base"])]
                  for x in rows if x["method"] == m and x["scenario"] == scen]
-            line.append(cell(g) if g else "")
+            line.append(f"{sum(map(sum, g))}/{sum(map(len, g))}, {cell(g)}" if g else "")
         return line
 
     is_want = lambda o, w, b, bs: first_number(o) == w  # noqa: E731
@@ -582,7 +582,39 @@ def review(model):
             tab.append((f"`{m}`", n_of(ok), *both(ok), both(ex)[0]))
         table(("method", "questions", "first number" if c == "H" else "right name", "Wilson", "exact"), tab)
     ranker(rows)
+    wrong_ranker(rows, model)
     leaks(rows)
+
+
+def wrong_ranker(rows, model):
+    """Retrieve-and-read and ordered segments under a ranker that errs."""
+    label = {"lex": "as it is (target first)", "r2": "target forced to rank 2",
+             "r3": "target forced to rank 3", "n10": "wrong 10% of the time",
+             "n30": "wrong 30% of the time"}
+    tab = []
+    for c in ("A", "H", "D", "E"):
+        text, _ = sel(rows, c, "text", model=model)
+        for how in label:
+            line = [NEW_CELLS[c], label[how]]
+            for m in ("top1_text", "top3_text", "fresh_top1_last", "fresh_top3_last"):
+                ok, _ = sel(rows, c, f"{m}@{how}")
+                line.append(wilson(sum(map(sum, ok.values())), n_of(ok)) + f" ({n_of(ok)})" if ok else "-")
+            line.append(wilson(sum(map(sum, text.values())), n_of(text)) if text else "-")
+            if any(x != "-" for x in line[2:6]):
+                tab.append(line)
+    if not tab:
+        return
+    p("### A ranker that is wrong")
+    p()
+    p("Lookups. `top k as text` is retrieve-and-read with the ranker's top k records and no segments. "
+      "`segments, top k last` is the made-up-prefix segments (unshared names) in store order with the "
+      "ranker's top k moved to the end, best last. Forced ranks put the next-best lexical matches above "
+      "the target (in the hard cell, the namesake first). The noisy ranker puts the target at a random "
+      "rank from 2 to 5 with the given probability. Cells are percent with the Wilson interval and the "
+      "number of questions. Full text does not use the ranker.")
+    p()
+    table(("records", "ranker", "top 1 as text", "top 3 as text", "segments, top 1 last",
+           "segments, top 3 last", "full text"), tab)
 
 
 def ranker(rows):
