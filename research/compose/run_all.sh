@@ -18,6 +18,6 @@ step part3.py 1.5B
 step timing.py 1.5B
 step diag.py 1.5B
 step part1.py 0.5B 0.5
-step part2.py 0.5B A,B
+step part2.py 0.5B A,B,H
 step diag.py 0.5B
 "$PY" report.py > /dev/null
