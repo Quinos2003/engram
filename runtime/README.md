@@ -88,7 +88,7 @@ running generation.
 | --- | --- | --- |
 | `GET /healthz` | | `{"status","model","cache":{segments,bytes,max_bytes,evictions}}` |
 | `GET /v1/fingerprint` | | `{"model","revision","tokenizer","prefix","dtype","positions","layers","kv_heads","head_dim","key","prefix_tokens"}` |
-| `POST /v1/encode` | JSON `{"key", "text", "dtype"?}` | one segment frame; the segment is kept under `key` |
+| `POST /v1/encode` | JSON `{"key", "text", "dtype"?}` | one segment frame; the segment is kept under `key`, unless the caller has gone away |
 | `POST /v1/missing` | JSON `{"keys": [key...]}` | `{"missing": [indexes into keys, ascending]}` |
 | `POST /v1/load` | load envelope (below) | `{"held": true, "bytes", "tokens"}` |
 | `POST /v1/drop` | JSON `{"keys": [key...]}` | `{"dropped": how many of the keys were held}`; those keys are forgotten |
@@ -291,6 +291,11 @@ the benchmark work has to measure next; nothing here fixes it.
   client sees the reply. Past that the connection closes unread, and a
   client still sending may see a reset instead of the status. The Go adapter
   checks sizes before it sends.
+- `encode` does not keep its segment when the caller has closed the
+  connection by the time the model is done, since that caller can no longer
+  store it. The check is made once, just before the segment is kept; a
+  caller that goes away in the instant after it leaves the segment held
+  until it is evicted or dropped.
 - The hold window narrows the gap between `missing` and `generate` but does
   not close it; the store retries once on 410.
 - The cache is in memory only. After a restart everything is missing and the

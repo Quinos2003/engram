@@ -262,6 +262,11 @@ class Handler(BaseHTTPRequestHandler):
             # keep what the caller will store, so a later load of the stored
             # copy and this one are the same segment
             seg, _ = wire.decode_segment(frame, 0, srv.engine.shape, seg.tokens)
+        if self._gone():
+            # The caller gave up while the model ran. It will never store
+            # this segment, and may already have asked for the key to be
+            # dropped, so it is not kept.
+            raise Cancelled()
         srv.cache.put(key, seg)
         self._send(200, frame, SEGMENT_TYPE)
 
