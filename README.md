@@ -742,10 +742,11 @@ make runtime           # terminal 1: the sidecar, on 127.0.0.1:8765
 make serve             # terminal 2: the server, on 127.0.0.1:8766, data in ./data
 ```
 
-`make serve` builds `bin/engram` and writes two random tokens under
-`.tokens/` (ignored by git, readable only by you) if they are not there:
-`.tokens/api` for the engram API and `.tokens/sidecar` for the sidecar. The
-client needs the first one:
+Each takes a bearer token, kept in a file under `.tokens/` (ignored by
+git, readable only by you, 64 hex characters). `make runtime` makes
+`.tokens/sidecar` on first run and `make serve` reads the same file, so
+start the sidecar first. `make serve` builds `bin/engram` and makes
+`.tokens/api`, which the client needs:
 
 ```
 export ENGRAM_API_TOKEN_FILE=$PWD/.tokens/api
