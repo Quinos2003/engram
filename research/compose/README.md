@@ -10,6 +10,7 @@ from a seed. All tables, with both models, are in
 model unless marked. Accuracy is in percent with a 95% interval from
 resampling contexts.
 
+
 ## Findings
 
 1. **Plain composition does not work on records that look alike.** On
@@ -18,47 +19,104 @@ resampling contexts.
    two records segments are already at 77%. The 7-of-8 result on the
    sidecar's eight test records is the easy case: on unrelated records
    segments reach 69% against 97%.
-2. **The text path is not the limit** up to 50 records (99%). It drops to
-   94% at 100 and 88% at 200. It is the limit for counting (20% for text
-   and for segments) and partly for comparing two records (76%, chance is
-   50%), so those say little about composition.
-3. **The cause is the one suspected, and it can be seen.** A plain prompt
+2. **For lookups, retrieving the best match and reading it as text beats
+   every segment method and the full text path, at every size.** The text
+   of the top lexical match alone, with no segments in the context, scores
+   100% at 20, 50 and 200 template records (216, 108 and 72 questions), by
+   either scoring, with a first token in about 0.2 s whatever the store
+   size. The full text path is 88% at 200. The same holds for comparing two
+   records: the top two matches as text score 99% at 20 records and 97% at
+   50, against 76% and 71% for the full text path and 80% and 76% for the
+   best segment method. No cell in this study has segments ahead of
+   retrieve-and-read. The case left open for segments is a question that
+   needs many records at once; these models cannot answer that from text
+   either (counting is 20%), so it is unmeasured. The ranker is perfect on
+   this data (finding 6).
+3. **The text path is not the limit up to 50 records by the lenient
+   scoring (99%), and is by the strict one.** Counting an answer only when
+   it is the value and nothing else, text is 98% at 20 records, 72% at 50,
+   67% at 100 and 45% at 200; every answer lost that way is the value
+   followed by " rupees". By the lenient scoring it is 94% at 100 and 88%
+   at 200. Counting fails on both paths (20%); comparing two records is 76%
+   (chance 50%).
+4. **The cause is the one suspected, and it can be seen.** A plain prompt
    with attention between records switched off fails the same way (0%).
    With plain segments the last question token never finds the target
    record: the target is the most attended record 6% of the time in every
    layer, which is chance for 20 records. In the text path it is 68% in the
    top quarter of layers.
-4. **Most of what a record needs from the others is not their content, it
-   is having been read as one item in a list.** Encoding each record after
-   16 fixed, made-up records of the same shape, and leaving those out of
-   the context at read time, takes 20 template records from 5% to 90%
-   (`nb_dummy_16`). The question token finds the target again (72%). The
-   read path and the stored bytes are the same as plain segments, and
-   records stay independent of each other.
-5. **That fix fades with the number of records unless the wanted record is
-   composed last.** 90% at 20 records, 54% at 50, 22% at 200. With the
-   target last: 95%, 92%, 62%, against text at 99%, 99%, 88%. Reordering is
-   free for segments, but it needs something to rank the records.
-6. **Nothing tested closes the gap at 200 records.** The best segment
-   result there is 62% against 88% for text.
-7. **Recomputing part of the context at read time does not pay.** Token
+5. **Encoding each record after made-up records of the same shape recovers
+   most of the gap at 20 records, but not on every kind of record.** After
+   16 fixed made-up records, left out of the context at read time, 20
+   template records go from 5% to 94% (four draws of the made-up records:
+   90 to 94%). The read path and the stored bytes are those of plain
+   segments and records stay independent of each other. The data is
+   consistent with a record needing to have been read as one item in a
+   list more than it needs the content of its neighbours; it does not show
+   that. On "entity" records (one person, many attributes) the same fix
+   reaches only 63 to 67%.
+6. **That fix fades with the number of records unless the wanted record is
+   composed last, which needs a perfect ranker.** As stored: 94% at 20
+   records, 67% at 50, 29% at 200. With the target last (perfect ranker):
+   97%, 98%, 74%, against text at 100%, 99%, 88%. By exact match at 50 and
+   200: 65% and 15%, against text at 72% and 36% on the same questions.
+   With the target second from the end at 50 records it is 78%, fourth
+   71% (measured on the first version of the prefix). "Best lexical match
+   last" gives the same numbers as "target last" in every template cell, so
+   it only shows that the lexical ranker is perfect on this data. On entity
+   records putting the target last makes it worse: 46%, from 63%.
+7. **No segment method closes the gap to text at 200 records**: 74% against
+   88%, on 8 contexts, 72 questions and one draw of the made-up records.
+8. **Recomputing part of the context at read time does not pay.** Token
    subsets do nothing up to 40% of tokens, whichever way they are chosen.
    Layer splits work only when about 85% of the layers are recomputed.
    Bridges, separators, repeating the question and scaling keys do nothing.
+
+## Scoring
+
+An answer to a numeric question is right when the first number in the
+output equals the gold value. An answer to a word question is right when
+the gold word appears anywhere in the output as a whole word. "Compare" is
+right when the output names the right person and not the other. "Absent" is
+right when the output says unknown and contains no number. Decoding is
+greedy and stops after 10 new tokens, so `The answer is 9678 rupees` is
+scored on `9678`.
+
+This is lenient: the models often add words. The stricter reading, "exact",
+counts an answer only when it is the gold value and nothing else (case and
+a final full stop aside). On template records every answer that passes the
+first and fails the second is the value followed by " rupees", on both
+paths. Where the two differ, both are given. `results/summary.md` has the
+exact column for Part 1 and for every headline cell.
+
+Intervals are 95%, from resampling contexts. With 8 or 12 contexts that
+bootstrap is approximate, and it collapses to a point ("0 [0, 0]") when
+every context scores the same. `results/summary.md` gives the Wilson
+interval on the pooled count beside it (for 0 of 72 that is [0, 5]).
+
+The generator is easy in the same way for both paths: unique first names,
+no shared values, a question that repeats the record's subject word for
+word, one fixed sentence, and "Record i:" numbering. One harder cell was
+added after review (Part 2).
 
 ## Part 1: text against plain segments
 
 Template records, single-record lookups:
 
-| records | questions | text | segments | seg - text |
-| --- | --- | --- | --- | --- |
-| 2 | 240 | 100 [100, 100] | 77 [72, 82] | -23 [-28, -18] |
-| 5 | 300 | 100 [100, 100] | 34 [30, 37] | -66 [-70, -63] |
-| 10 | 300 | 99 [97, 100] | 12 [10, 15] | -86 [-89, -84] |
-| 20 | 288 | 99 [98, 100] | 5 [2, 8] | -94 [-97, -91] |
-| 50 | 288 | 99 [97, 100] | 0 [0, 0] | -99 [-100, -97] |
-| 100 | 288 | 94 [92, 97] | 1 [0, 2] | -94 [-96, -91] |
-| 200 | 288 | 88 [84, 91] | 0 [0, 0] | -88 [-91, -84] |
+| records | questions | text | segments | seg - text | text, exact | segments, exact |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 240 | 100 [100, 100] | 77 [72, 82] | -23 [-28, -18] | 100 | 77 |
+| 5 | 300 | 100 [100, 100] | 34 [30, 37] | -66 [-70, -63] | 100 | 34 |
+| 10 | 300 | 99 [97, 100] | 12 [10, 15] | -86 [-89, -84] | 99 | 12 |
+| 20 | 288 | 99 [98, 100] | 5 [2, 8] | -94 [-97, -91] | 98 | 5 |
+| 50 | 288 | 99 [97, 100] | 0 [0, 0] | -99 [-100, -97] | 72 [66, 78] | 0 |
+| 100 | 288 | 94 [92, 97] | 1 [0, 2] | -94 [-96, -91] | 67 [60, 74] | 0 |
+| 200 | 288 | 88 [84, 91] | 0 [0, 0] | -88 [-91, -84] | 45 [41, 51] | 0 |
+
+From 50 records on the text path starts answering `4297 rupees` where it
+answered `4297`; that is all of the difference between the two scorings
+here. On unrelated records at 20 the exact figures are 84 for text and 55
+for segments.
 
 By how alike the records are, 20 records:
 
@@ -105,117 +163,222 @@ counted over all:
 
 ## Part 2: fixes
 
-Every method on 20 template records (lookups; 72 questions, or 216 for the
-short list). First-token time is compose + fix + one forward of the
-question with the segments in memory, fastest of several runs; text is a
-full pass. `vs seg` is the paired difference in points.
+Every method on 20 template records, lookups. The sweep ran on 8 contexts
+(72 questions); the short list on all 24 (216). The short list was chosen
+on those 8 and then reported on all 24, which include them; on the 16
+contexts the sweep never saw the numbers are: plain 4, real previous 4
+records 90, made-up prefix 95, made-up prefix + target last 98, best match
+alone 100, text 100. First-token time is compose + fix + one forward of the
+question with the segments in memory, fastest of several runs, with the
+CPU about half idle; text is a full pass. `vs seg` is the paired difference
+in points.
 
 | method | accuracy | vs seg | first token ms, 20 / 200 records | extra stored |
 | --- | --- | --- | --- | --- |
-| text | 100 [99, 100] | +95 | 688 / 6097 | |
-| plain segments | 5 [2, 8] | | 135 / 200 | |
+| text | 100 [99, 100] | +95 | 621 / 5941 | |
+| plain segments | 5 [2, 8] | | 124 / 200 | |
+| **retrieve and read: text of the best lexical match, no segments** | 100 [100, 100] | +95 | 272 / 193 | none; no KV needed |
 | prompt with cross-record attention masked (control) | 0 [0, 0] | -6 | | |
 | **1. order and layout** | | | | |
 | target record last (oracle) | 26 [19, 34] | +21 | as plain | none |
-| best lexical match last | 26 [19, 34] | +21 | 135 / 188 | none |
-| separator segment between records | 3 [0, 7] | -3 | 142 / 201 | none |
-| question repeated | 4 [0, 10] | -1 | 189 / 249 | none |
+| best lexical match last | 26 [19, 34] | +21 | 121 / 198 | none |
+| separator segment between records | 3 [0, 7] | -3 | 122 / 197 | none |
+| question repeated | 4 [0, 10] | -1 | 166 / 242 | none |
 | target last + question repeated | 28 [18, 40] | +22 | | none |
 | **2. recompute some tokens in context** | | | | |
-| first 1 / 2 / 4 / 8 tokens of each record (5 to 40%) | 4 / 4 / 6 / 4 | -1 to 0 | 233 to 370 / 613 to 2944 | none |
+| first 1 / 2 / 4 / 8 tokens of each record (5 to 40%) | 4 / 4 / 6 / 4 | -1 to 0 | 210 to 374 / 610 to 2956 | none |
 | last 8 tokens of each record (40%) | 11 [6, 17] | +6 | | none |
-| by deviation at layer 1: 1 / 5 / 10 / 20 / 40% | 4 / 4 / 6 / 7 / 7 | -1 to +1 | 279 to 546 / 1005 to 3262 | none |
-| by deviation at layer 1: 80% | 43 [35, 50] | +38 | 614 / 6214 | none |
+| by deviation at layer 1: 1 / 5 / 10 / 20 / 40% | 4 / 4 / 6 / 7 / 7 | -1 to +1 | 310 to 383 / 970 to 3492 | none |
+| by deviation at layer 1: 80% | 43 [35, 50] | +38 | 565 / 6270 | none |
 | random 20% | 8 [1, 18] | +3 | | none |
 | by true deviation over all layers, 20% (needs the text pass) | 6 [1, 10] | 0 | | none |
 | **3. layer split** (28 layers) | | | | |
-| store layers below s, recompute s and up: s = 4 / 8 / 14 / 20 / 24 | 99 / 74 / 18 / 6 / 6 | +93 to 0 | 531 to 191 / 5406 to 1088 | +11% (hidden states) |
-| recompute layers below s, store s and up: s = 4 / 8 / 14 / 20 / 24 | 4 / 3 / 0 / 46 / 99 | -1 to +93 | 205 to 546 / 1004 to 5341 | none |
+| store layers below s, recompute s and up: s = 4 / 8 / 14 / 20 / 24 | 99 / 74 / 18 / 6 / 6 | +93 to 0 | 515 at s=4 / 5938 at s=4 | +11% (hidden states) |
+| recompute layers below s, store s and up: s = 4 / 8 / 14 / 20 / 24 | 4 / 3 / 0 / 46 / 99 | -1 to +93 | 512 at s=24 / 6385 at s=24 | none |
 | **4. bridge after the segments** | | | | |
-| fixed closing line | 3 [0, 7] | -3 | 225 / 310 | none |
-| list of record ids | 0 [0, 0] | -6 | 302 / 1758 | none |
-| index of id and subject | 0 [0, 0] | -6 | 327 / 2444 | a key per record |
+| fixed closing line | 3 [0, 7] | -3 | 208 / 302 | none |
+| list of record ids | 0 [0, 0] | -6 | 299 / 1969 | none |
+| index of id and subject | 0 [0, 0] | -6 | 327 / 2554 | a key per record |
 | **5. context at write time** | | | | |
 | after two placeholder lines | 7 [3, 10] | +1 | as plain | none |
 | after the real previous 1 / 2 / 4 / 8 records | 19 / 51 / 91 / 96 | +14 to +90 | as plain | none, but see Part 3 |
-| after 2 / 4 / 8 / 16 / 32 made-up records of the same shape | 33 / 75 / 83 / 90 / 83 | +28 to +85 | 130 / 161 | one shared prefix |
+| after 2 / 4 / 8 / 16 / 32 made-up records, names shared with real ones | 33 / 75 / 83 / 90 / 83 | +28 to +85 | 135 / 180 | one shared prefix |
+| after 16 made-up records, names not shared | 94 [92, 97] | +90 | 163 / 182 | one shared prefix |
 | after 4 / 16 made-up records of another shape | 21 / 72 | +15 / +67 | as plain | one shared prefix |
 | **6. others** | | | | |
-| 16 made-up records, kept visible in the context | 82 [74, 90] | +76 | 141 / 184 | one shared prefix |
-| 16 made-up records + target last (oracle) | 95 [92, 98] | +90 | as plain | one shared prefix |
-| 16 made-up records + best lexical match last | 95 [92, 98] | +90 | 123 / 161 | one shared prefix |
+| 16 made-up records, kept visible in the context | 82 [74, 90] | +76 | 153 / 172 | one shared prefix |
+| 16 made-up records (names not shared) + target last (oracle) | 97 [95, 99] | +92 | 147 / 170 | one shared prefix |
 | recompute the whole target record in place (oracle) | 78 [71, 83] | +72 | | none |
 | recompute every record but the target (oracle) | 51 [39, 64] | +46 | | none |
 | append the target's text after the segments (oracle) | 99 [96, 100] | +93 | | none |
-| append the text of the best 1 / 3 lexical matches | 100 / 93 | +95 / +88 | 222 / 318, 261 / 387 | none |
-| append the text of the record the model attends to most | 8 [4, 11] | +3 | 336 / 398 | none |
-| only the target's text, no segments (oracle) | 100 [100, 100] | +94 | | |
+| append the text of the best 1 / 3 lexical matches | 100 / 93 | +95 / +88 | 238 / 277, 297 / 362 | none |
+| append the text of the record the model attends to most | 8 [4, 11] | +3 | 479 / 421 | none |
 | keys scaled by 0.9 / 1.1, attention bias +1 | 1 / 0 / 4 | -4 to -1 | as plain | none |
 
 Why the extra ones were tried. Masking and the two "recompute a record"
 rows separate what is missing: both the target's tokens and the other
 records' tokens matter. Made-up records test whether a record needs its
-real neighbours or only a list to sit in. Appending text tests the cheapest
-repair if a ranker exists. Key scaling and bias are what parallel-encoding
-papers use against attention spread; they did nothing here.
+real neighbours or only a list to sit in. Appending text, and then reading
+the best match with no segments at all, test the cheapest repair if a
+ranker exists. Key scaling and bias are what parallel-encoding papers use
+against attention spread; they did nothing here.
 
-The short list on the other cells:
+### The short list on every cell
 
-| | text | plain segments | 16 made-up | 16 made-up + target last | 16 made-up + lexical last | append best match's text |
-| --- | --- | --- | --- | --- | --- | --- |
-| unrelated, 20 records (180 q) | 97 [94, 99] | 67 [62, 73] | 96 [93, 98] | 97 [94, 99] | 97 [95, 99] | 97 [95, 99] |
-| entity, 20 records (180 q) | 99 [98, 100] | 27 [21, 34] | 67 [60, 74] | 58 [49, 67] | 57 [49, 64] | 100 [100, 100] |
-| template, 50 records (108 q) | 99 [97, 100] | 0 [0, 0] | 54 [43, 64] | 92 [88, 95] | 92 [88, 95] | 84 [81, 88] |
-| template, 200 records (72 q) | 88 [82, 93] | 0 [0, 0] | 22 [14, 33] | 62 [51, 74] | 62 [51, 74] | 57 [43, 71] |
+Lenient scoring, then exact match in brackets where it differs. "Made-up"
+is 16 made-up records with names no real record has. "Target last" is the
+oracle order.
 
-Other question types, 20 template records: comparing two records 76 (text)
-/ 48 (plain) / 76 (16 made-up); present-with-unknown-allowed 97 / 0 / 83,
-and 92 with lexical ordering; absent 99 / 100 / 99.
+| | text | best match alone, as text | plain segments | made-up | made-up + target last |
+| --- | --- | --- | --- | --- | --- |
+| template, 20 records (216 q) | 100 | 100 | 5 | 94 | 97 |
+| template, 50 records (108 q) | 99 (72) | 100 | 0 | 67 (29) | 98 (65) |
+| template, 200 records (72 q) | 88 (36) | 100 | 0 | 29 (0) | 74 (15) |
+| unrelated, 20 records (180 q) | 97 (81) | 99 (93) | 67 (53) | 98 (89) | 99 (92) |
+| entity, 20 records (180 q) | 99 | 100 | 27 | 63 | 46 |
+| hard, 20 records (216 q) | 99 (92) | 100 | 5 | 85 | 95 |
 
-How exact the ordering must be, 50 template records with 16 made-up
-records at write time: target last 92, second from the end 78, fourth 71,
-eighth 73, left where it was 54.
+Comparing two records (chance 50), template records:
 
-The lexical ranker puts the target last on every question of this set,
-because the question repeats the record's subject word for word. Treat the
-"lexical last" rows as the result with a perfect ranker.
+| | text | best two matches, as text | plain segments | made-up | made-up + targets last |
+| --- | --- | --- | --- | --- | --- |
+| 20 records (288 q) | 76 [71, 81] | 99 [98, 100] | 48 | 78 [75, 82] | 80 [75, 85] |
+| 50 records (144 q) | 71 [65, 76] | 97 [93, 99] | 48 | 64 [58, 70] | 76 [69, 83] |
 
-0.5B, 20 template records: text 93, plain 8, 16 made-up 81, with the
-target last 96, previous 4 real records 84, token recompute at 40% 7,
-recomputing the lower 17 of 24 layers 94.
+With "unknown" allowed, 20 template records, record present / absent: text
+97 / 99, best match alone 100 / 95, plain segments 0 / 100, made-up 90 /
+97, made-up + target last 97 / 97. Reading only the best match makes the
+model answer for an absent person a little more often (95% say unknown,
+against 99%).
+
+### The made-up records, checked
+
+**Names.** The first version (`nb_dummy_16`) drew its made-up people from
+the pool the real records use, so about 7% of the people asked for shared
+a name with a made-up record, and those did much worse. The corrected
+version (`nb_fresh_16`) uses names no real record has. Same contexts and
+questions:
+
+| template records | shared names | not shared | shared + target last | not shared + target last | shared + target last: name clash / no clash |
+| --- | --- | --- | --- | --- | --- |
+| 20 (216 q) | 90 [86, 94] | 94 [92, 97] | 95 [92, 98] | 97 [95, 99] | 83 (12 q) / 96 (204 q) |
+| 50 (108 q) | 54 [43, 64] | 67 [59, 73] | 92 [88, 95] | 98 [95, 100] | 25 (4 q) / 94 (104 q) |
+| 200 (72 q) | 22 [14, 33] | 29 [22, 38] | 62 [51, 74] | 74 [64, 85] | 33 (6 q) / 65 (66 q) |
+
+A name that is both made-up and real is a real hazard for this method: the
+made-up records must not resemble real subjects.
+
+**Draws and size.** Sixteen records and one draw were chosen on the cells
+they are reported on. Four draws of 16 records with unshared names:
+
+| template records | order | seed 7 | seed 1 | seed 2 | seed 3 |
+| --- | --- | --- | --- | --- | --- |
+| 20 | as stored | 94 | 90 | 90 | 91 |
+| 20 | target last | 97 | 99 | 96 | 100 |
+| 50 | as stored | 67 | 60 | 61 | 59 |
+| 50 | target last | 98 | 98 | 96 | 100 |
+
+The seed used for the headline is the best of the four as stored, by 3 to 8
+points. With the target last the draws agree within 4 points. The size was
+not re-swept with unshared names; in the first version 32 records were
+worse than 16 at 20 records (83 against 90) and better at 50 (77 against
+54).
+
+**How exact the order must be.** 50 template records, first version of
+the prefix: target last 92, second from the end 78, fourth 71, eighth 73,
+left where it was 54.
+
+**Made-up values in answers.** Over Part 2, 0 of 2,988 lookup answers of
+the first version had, as the first number of a wrong answer, a value of a
+made-up record that no real record in the context had. That count skips
+right answers, later numbers, and word-valued made-up records. A wider
+count, over both versions and all draws: any number or word anywhere in
+any answer, right or wrong, that is a made-up value of three or more
+characters and not a real value in that context, is 0 of 7,884 answers
+(template 20: 3,240; template 50: 1,836; template 200: 360; unrelated 20:
+900; entity 20: 900; hard 20: 648; the first count covers the same cells
+without the hard one). When the made-up records are left
+visible in the context, 6 of 72 answers were one of their values.
+
+### The harder cell
+
+20 records where every first name is shared by two people with different
+surnames, and the question does not repeat the record's wording ("How much
+may Emil Roy spend at most?" for "Emil Roy's account limit is ...").
+216 questions.
+
+| | lenient | exact |
+| --- | --- | --- |
+| text | 99 [97, 100] | 92 |
+| best lexical match alone, as text | 100 [100, 100] | 100 |
+| plain segments | 5 [2, 8] | 5 |
+| plain segments, best lexical match last | 12 [7, 17] | 12 |
+| made-up | 85 [79, 90] | 84 |
+| made-up, records in lexical order, best last | 87 [83, 91] | 87 |
+| made-up, target last, others as stored (oracle) | 95 [92, 97] | 94 |
+
+The lexical ranker still puts the target first alone on all 216 questions:
+the full name is unique, and the namesake scores second. So this cell does
+not test a weak ranker. It does show two things. The made-up prefix loses 9
+points against the easy template cell (85 against 94). And full lexical
+ordering is worse than moving only the target (87 against 95): it puts the
+namesake right before the target. The order of the runners-up matters, not
+only the place of the best match. On 0.5B the same cell gives text 77,
+best match alone 95, made-up 56, target last 91.
 
 ### What each one costs
 
+- **Retrieve and read.** One forward over k records and the question:
+  about 0.2 s for the first token at any store size (193 ms measured at
+  200 records, 272 ms at 20; the difference is noise). Nothing but the
+  record text is stored. It needs a ranker.
 - **Made-up records at write time.** Read time and bytes per record are
-  those of plain segments (161 ms against 200 ms at 200 records; the
-  difference is noise). Writing costs the same forward per record with
-  about 340 more tokens to attend to: 6.2 s against 5.5 s for 200 records.
+  those of plain segments. Writing costs the same forward per record with
+  about 340 more tokens to attend to: 7.4 s against 5.7 s for 200 records.
   The sidecar holds the prefix KV once (about 19 MB). The prefix is part of
   the fingerprint, so changing it invalidates every segment. It has to
   match the shape of the records: 16 records of another shape give 72%,
   not 90%, so a store with several kinds of record needs one prefix per
-  kind. On "entity" records, where the made-up records are about another
-  person with other attributes, it reaches only 67%.
-- **Ordering.** Free in compute. Needs a ranker, which the store does not
-  have today.
-- **Appending the text of the best matches.** One forward over k records
-  at read time: +90 ms at 20 records and +120 ms at 200 for one record. It
-  needs the same ranker and the record text. With a ranker this good the
-  text of the best match alone, without any segment, also scores 100%, so
-  on lookups the segments add nothing to it; at 200 records they take it
-  down to 57%.
+  kind, and its subjects must not resemble real ones.
+- **Ordering.** Free in compute. Needs a ranker, and a good one.
+- **Appending the text of the best matches after the segments.** +0.1 s.
+  100% at 20 records, 84% at 50, 57% at 200: the segments in front of the
+  text take it down, so this is strictly worse than reading the best match
+  alone.
 - **Real neighbours at write time.** Accuracy like made-up records (91%
   with 4), but a record's segment then depends on the records before it.
   Every update or delete means re-encoding up to k later records, and an
   as-of read needs the old versions of those too. Writing is one record at
-  a time: 6.8 s for 20 records against 0.9 s.
-- **Layer split.** The useful points recompute 24 of 28 layers and cost
-  5.3 s at 200 records against 6.1 s for text.
-- **Token recompute.** 1 to 3 s at 200 records for no gain.
+  a time: 5.8 s for 20 records against about 1 s.
+- **Layer split.** The useful points recompute 24 of 28 layers and cost as
+  much as the text pass.
+- **Token recompute.** 1 to 3.5 s at 200 records for no gain.
+
+### Timings
+
+This study's forward, 1.5B, fastest of 5 runs at 20 records and of 3 at
+200, CPU 49 to 53% idle (load average 69 at the start):
+
+| first token | 20 records | 200 records |
+| --- | --- | --- |
+| text | 621 ms | 5941 ms |
+| plain segments, held | 124 ms | 200 ms |
+| made-up prefix, held, any order | 147 to 163 ms | 170 to 182 ms |
+| best match alone, as text | 272 ms | 193 ms |
+
+The shipped sidecar, measured by the coordinator on main `f0d5298` with no
+other model process and the CPU about 30% idle: at 200 records 6,889 ms for
+text, 278 ms with segments held, 601 ms cold; at 20 records 564 ms, 143 ms
+and 181 ms. The study's forward skips the sidecar's HTTP handling and its
+per-head copy of the keys, so its segment figures are lower than the
+product's; use the sidecar's for the product. An earlier version of this
+page quoted 0.16 s at 200 records from a run on a busier machine.
 
 ## Part 3: updates and deletes
 
-20 template records, 8 contexts, 5 target records each, 40 cases per cell.
+The set: template records, 20 per context, 8 contexts, 5 target records in
+each, one change at a time. Every cell is 40 cases (8 contexts times 5
+targets). 1.5B only.
 
 | | plain | 16 made-up | prev 4, lazy | prev 4, eager | append best match | text |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -228,23 +391,31 @@ recomputing the lower 17 of 24 layers 94.
 | neighbour updated: target still right | 0 | 92 | 92 | 92 | 100 | 100 |
 | neighbour updated: target's answer changed | 22 | 2 | 0 | 0 | 0 | 0 |
 | neighbour deleted: target's answer changed | 30 | 2 | 0 | 10 | 0 | |
+| neighbour deleted: a right answer became wrong | 0 | 0 | 0 | 2 | 0 | |
 | neighbour changed or deleted: gives its old value | 0 | 0 | 0 | 0 | 0 | 0 |
 
 "Lazy" re-encodes only the record that changed and leaves the records that
-were encoded after it stale; "eager" re-encodes those too.
+were encoded after it stale; "eager" re-encodes those too. The made-up
+column is the first version of the prefix.
 
-- **Updates** show up when the method can answer at all; no method
+- **Which column tests a delete.** For plain segments, the made-up prefix
+  and appended text, no stored segment ever attended to the deleted record,
+  so "0 of 40" holds by construction: the deleted record's segment is not
+  composed and nothing else has seen it. The only real test is **prev 4,
+  lazy**, where up to four stale segments were encoded after the deleted
+  record and are still composed. There the deleted value appeared in 0 of
+  40 answers with "unknown" allowed and 0 of 40 with a number demanded.
+  Forty cases bound the rate near 7%; they do not show it is zero.
+- **Updates** show up when the method can answer at all. No method
   returned the old value after an update or the new value on an as-of
-  read, in 40 cases each.
-- **Deletes.** No answer contained a deleted value: 0 of 40 per method
-  with "unknown" allowed and 0 of 40 with a number demanded. That includes
-  segments that were encoded after the deleted record and not re-encoded.
-  With 40 cases this bounds the rate at roughly 7%, it does not show it is
-  zero. The hidden made-up records did not leak either: asked for by name,
-  0 of 40 answers gave their value, and over Part 2, 0 of 2988 answers was
-  a made-up value. When the made-up records are left visible in the
-  context, 6 of 72 answers were one of their values, so they should stay
-  hidden.
+  read. For the same reason as above, only the lazy column could have
+  returned an old value from a stale segment, and it did not in 40 cases.
+- **Eager re-encoding is not harmless.** With real neighbours and eager
+  re-encoding, deleting a neighbour changed the target's answer in 4 of 40
+  cases (10%), against 0 of 40 lazy: two wrong answers became right, one
+  wrong answer became another wrong answer, and one right answer became
+  wrong. Re-encoding a record after different neighbours changes what it
+  says, which is the dependence this store is meant not to have.
 - **Dependence on other records.** Plain segments are the least stable:
   changing a neighbour changes the (wrong) answer in 22 to 30% of cases.
   With made-up records it is 2%, with the layer split and the text path 0%.
@@ -253,66 +424,79 @@ were encoded after it stale; "eager" re-encodes those too.
   logits to the last bit in 48 of 48 (context, method) pairs, and the
   stored tensors were unchanged. It would break as-of reads only if
   recomputed KV were written back to the store or cached across sets.
+- **Made-up records asked for by name** (first version): 0 of 40 answers
+  gave their value.
 
 ## Recommendation
 
+The evidence no longer supports composed segments as the default read
+path for the questions measured here.
+
 Default:
 
-- Stop composing plain segments for records that share a shape. It is
-  wrong 95% of the time at 20 records and it says "unknown" about records
-  it holds.
-- Encode every record after a fixed prefix of about 16 made-up records of
-  the collection's shape, hidden at read time, and compose the records in
-  relevance order with the best match last. 95% at 20 records, 92% at 50,
-  62% at 200 against text at 99%, 99%, 88%, at the first-token time of
-  plain segments (0.16 s against 6.1 s at 200). Those figures assume a
-  perfect ranker; with the target second from the end the 50-record figure
-  is 78%.
-- Fall back to the text path when the context is small enough to afford
-  it or the answer matters. Up to about 50 records nothing else matches it.
+- **Retrieve and read.** Rank the records against the question and give
+  the model the text of the top few, with no segments. 100% on lookups at
+  20, 50 and 200 records and 97 to 99% on two-record comparisons, ahead of
+  the full text path (88% and 71% at the larger sizes) and of every
+  segment method, for about 0.2 s to the first token and no KV storage.
+  It is only as good as the ranker, and the ranker here is perfect; that
+  is the thing to measure next on real records.
+- **Never compose plain segments** for records that share a shape. 5% at
+  20 records, and it says "unknown" about records it holds.
+- **Full text** when a question needs the whole set and the set is small
+  enough to afford.
 
-Options:
+Option, for questions that need many records in context at once:
 
-- Append the text of the top-k records after the segments. +0.1 s, 100% at
-  20 records, 84% at 50, 57% at 200. If lookups are the workload, sending
-  only the top-k text is simpler and as accurate.
-- Real neighbours at write time, only for append-only data.
+- Segments encoded after about 16 made-up records of the collection's
+  shape, with names that cannot collide with real subjects, composed with
+  the best matches last. 97% at 20 records, 98% at 50, 74% at 200 on
+  lookups with a perfect ranker (65% and 15% by exact match at 50 and
+  200), 63% or less on entity-style records. This study has no question
+  type where it beats retrieve-and-read, because the models cannot do
+  many-record questions from text either. It should stay an experiment
+  until such a case is shown.
+- Real neighbours at write time only for append-only data.
 
 Not worth building: token-level recompute, layer splits, bridges,
-separators, repeating the question, key scaling.
+separators, repeating the question, key scaling, appending text after
+segments.
 
 ## Limits
 
 - Two small models of one family. A larger model may need less or more.
-- Synthetic one-sentence records of about 19 tokens, three shapes. Real
-  records are longer and less alike; the "unrelated" row suggests the gap
-  is smaller there, and the made-up prefix was only tested where the
-  shape is known.
-- The ranker is lexical and perfect on this data. The ordering and
-  append-text results are upper bounds.
-- CPU timings from a machine that was running other heavy jobs (load
-  average in the hundreds). Times are the fastest of 3 to 5 runs; the
-  text-to-segment ratio (6.1 s to 0.2 s) matches the sidecar's own
-  measurement, single figures can be off.
-- Counting and, partly, comparing fail on the text path too, so the study
-  says nothing about aggregation.
+- Synthetic one-sentence records of about 19 tokens, four shapes. Real
+  records are longer and less alike.
+- The ranker is lexical and ranks the target first alone on every lookup
+  of every cell, the harder one included. Retrieve-and-read, ordering and
+  append-text results are all upper bounds in the ranker. Nothing here
+  says how any of them degrade with a ranker that is sometimes wrong,
+  beyond the "second from the end" figures.
+- One draw of the made-up records for the 200-record and entity results.
+- The sweep of all methods is 72 questions on 8 contexts; its intervals
+  are about +/-10 points and the bootstrap over 8 contexts is approximate.
+- Timings are from a shared machine, CPU about half idle.
+- Counting fails on the text path too, so the study says nothing about
+  aggregation, which is the one place segments might still matter.
 - Greedy decoding, 10 new tokens at most, one wording per question type.
 
 ## What was cut to fit the time
 
-- The full method sweep ran on 8 contexts (72 questions); only the short
-  list ran on all 24 (216). Sweep intervals are about +/-10 points.
+- The full method sweep ran on 8 contexts; only the short list ran on all
+  24.
 - 200-record fixes: 8 contexts, 72 questions. 50-record: 12 contexts.
-- 0.5B: half the Part 1 contexts, Part 2 on two cells, no Part 3, no
+- 0.5B: half the Part 1 contexts, Part 2 on three cells, no Part 3, no
   timing.
 - Part 3: 40 cases per cell; the text path and the layer split only in the
-  scenarios where they differ from a plain lookup.
+  scenarios where they differ from a plain lookup; the corrected prefix
+  was not rerun there.
 - No float16 segments, no sidecar HTTP path, no answers longer than a
   value.
 
 The run was sized for about an hour from pilot timings. It could not be
 timed as a whole: the machine was suspended twice and heavily loaded while
-it ran, so wall times were not recorded in the repository.
+it ran, so wall times were not recorded in the repository. The review
+runs added about an hour more.
 
 ## Rerun
 

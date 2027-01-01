@@ -8,23 +8,25 @@ Accuracy in percent with a 95% interval. `seg - text` is the paired difference i
 
 ### By number of records (template records, lookups)
 
-| records | questions | text | segments | seg - text |
-| --- | --- | --- | --- | --- |
-| 2 | 240 | 100 [100, 100] | 77 [72, 82] | -23 [-28, -18] |
-| 5 | 300 | 100 [100, 100] | 34 [30, 37] | -66 [-70, -63] |
-| 10 | 300 | 99 [97, 100] | 12 [10, 15] | -86 [-89, -84] |
-| 20 | 288 | 99 [98, 100] | 5 [2, 8] | -94 [-97, -91] |
-| 50 | 288 | 99 [97, 100] | 0 [0, 0] | -99 [-100, -97] |
-| 100 | 288 | 94 [92, 97] | 1 [0, 2] | -94 [-96, -91] |
-| 200 | 288 | 88 [84, 91] | 0 [0, 0] | -88 [-91, -84] |
+| records | questions | text | segments | seg - text | text, exact | segments, exact |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 240 | 100 [100, 100] | 77 [72, 82] | -23 [-28, -18] | 100 [100, 100] | 77 [72, 82] |
+| 5 | 300 | 100 [100, 100] | 34 [30, 37] | -66 [-70, -63] | 100 [100, 100] | 34 [30, 37] |
+| 10 | 300 | 99 [97, 100] | 12 [10, 15] | -86 [-89, -84] | 99 [97, 100] | 12 [10, 15] |
+| 20 | 288 | 99 [98, 100] | 5 [2, 8] | -94 [-97, -91] | 98 [96, 100] | 5 [2, 8] |
+| 50 | 288 | 99 [97, 100] | 0 [0, 0] | -99 [-100, -97] | 72 [66, 78] | 0 [0, 0] |
+| 100 | 288 | 94 [92, 97] | 1 [0, 2] | -94 [-96, -91] | 67 [60, 74] | 0 [0, 0] |
+| 200 | 288 | 88 [84, 91] | 0 [0, 0] | -88 [-91, -84] | 45 [41, 51] | 0 [0, 0] |
+
+`exact` counts an answer only if it is the gold value and nothing else (a final full stop aside). The other columns accept the gold value as the first number in the output.
 
 ### By similarity (20 records, lookups)
 
-| records are | questions | text | segments | seg - text |
-| --- | --- | --- | --- | --- |
-| unrelated | 288 | 97 [95, 99] | 69 [64, 75] | -27 [-32, -23] |
-| template | 288 | 99 [98, 100] | 5 [2, 8] | -94 [-97, -91] |
-| entity | 288 | 100 [99, 100] | 30 [25, 34] | -70 [-75, -65] |
+| records are | questions | text | segments | seg - text | text, exact | segments, exact |
+| --- | --- | --- | --- | --- | --- | --- |
+| unrelated | 288 | 97 [95, 99] | 69 [64, 75] | -27 [-32, -23] | 84 [80, 87] | 55 [49, 61] |
+| template | 288 | 99 [98, 100] | 5 [2, 8] | -94 [-97, -91] | 98 [96, 100] | 5 [2, 8] |
+| entity | 288 | 100 [99, 100] | 30 [25, 34] | -70 [-75, -65] | 100 [99, 100] | 30 [25, 34] |
 
 ### By position of the target (template records, lookups)
 
@@ -70,23 +72,25 @@ Accuracy in percent with a 95% interval. `seg - text` is the paired difference i
 
 ### By number of records (template records, lookups)
 
-| records | questions | text | segments | seg - text |
-| --- | --- | --- | --- | --- |
-| 2 | 120 | 100 [100, 100] | 57 [52, 62] | -43 [-48, -38] |
-| 5 | 150 | 97 [94, 99] | 18 [15, 21] | -79 [-83, -75] |
-| 10 | 150 | 95 [90, 98] | 12 [9, 15] | -83 [-87, -77] |
-| 20 | 144 | 92 [89, 96] | 8 [6, 11] | -84 [-88, -81] |
-| 50 | 144 | 91 [86, 95] | 3 [1, 5] | -88 [-93, -83] |
-| 100 | 144 | 90 [83, 97] | 0 [0, 0] | -90 [-97, -83] |
-| 200 | 144 | 82 [76, 88] | 0 [0, 0] | -82 [-88, -76] |
+| records | questions | text | segments | seg - text | text, exact | segments, exact |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 120 | 100 [100, 100] | 57 [52, 62] | -43 [-48, -38] | 100 [100, 100] | 57 [52, 62] |
+| 5 | 150 | 97 [94, 99] | 18 [15, 21] | -79 [-83, -75] | 97 [94, 99] | 13 [9, 17] |
+| 10 | 150 | 95 [90, 98] | 12 [9, 15] | -83 [-87, -77] | 95 [90, 98] | 1 [0, 3] |
+| 20 | 144 | 92 [89, 96] | 8 [6, 11] | -84 [-88, -81] | 92 [89, 96] | 0 [0, 0] |
+| 50 | 144 | 91 [86, 95] | 3 [1, 5] | -88 [-93, -83] | 91 [86, 95] | 0 [0, 0] |
+| 100 | 144 | 90 [83, 97] | 0 [0, 0] | -90 [-97, -83] | 90 [83, 97] | 0 [0, 0] |
+| 200 | 144 | 82 [76, 88] | 0 [0, 0] | -82 [-88, -76] | 81 [74, 87] | 0 [0, 0] |
+
+`exact` counts an answer only if it is the gold value and nothing else (a final full stop aside). The other columns accept the gold value as the first number in the output.
 
 ### By similarity (20 records, lookups)
 
-| records are | questions | text | segments | seg - text |
-| --- | --- | --- | --- | --- |
-| unrelated | 144 | 92 [87, 97] | 51 [47, 56] | -40 [-47, -34] |
-| template | 144 | 92 [89, 96] | 8 [6, 11] | -84 [-88, -81] |
-| entity | 144 | 98 [96, 100] | 20 [12, 28] | -78 [-85, -70] |
+| records are | questions | text | segments | seg - text | text, exact | segments, exact |
+| --- | --- | --- | --- | --- | --- | --- |
+| unrelated | 144 | 92 [87, 97] | 51 [47, 56] | -40 [-47, -34] | 86 [81, 91] | 48 [42, 53] |
+| template | 144 | 92 [89, 96] | 8 [6, 11] | -84 [-88, -81] | 92 [89, 96] | 0 [0, 0] |
+| entity | 144 | 98 [96, 100] | 20 [12, 28] | -78 [-85, -70] | 98 [96, 100] | 20 [12, 28] |
 
 ### By position of the target (template records, lookups)
 
@@ -132,68 +136,85 @@ Accuracy in percent with a 95% interval. `seg - text` is the paired difference i
 
 `vs seg` is the paired difference to plain composition in points. First-token times are the fastest of several runs with the segments already in memory; the text row is a full pass. Write-time and reordering variants read exactly like `seg` and are not timed separately.
 
-| method | questions | accuracy | vs seg | first token ms, 20 records | first token ms, 200 records |
-| --- | --- | --- | --- | --- | --- |
-| `text` | 216 | 100 [99, 100] | +95 [+92, +98] | 688 | 6097 |
-| `seg` | 216 | 5 [2, 8] |  | 135 | 200 |
-| `masked` | 72 | 0 [0, 0] | -6 [-14, +0] | - | - |
-| `text+repeat_q` | 72 | 99 [96, 100] | +93 [+85, +100] | - | - |
-| `target_last` | 216 | 26 [19, 34] | +21 [+14, +29] | - | - |
-| `sep` | 72 | 3 [0, 7] | -3 [-10, +3] | 142 | 201 |
-| `repeat_q` | 72 | 4 [0, 10] | -1 [-6, +3] | 189 | 249 |
-| `target_last+repeat_q` | 72 | 28 [18, 40] | +22 [+11, +36] | - | - |
-| `lex_last` | 216 | 26 [19, 34] | +21 [+14, +29] | 135 | 188 |
-| `rc_first_1` | 72 | 4 [0, 10] | -1 [-4, +0] | 233 | 613 |
-| `rc_first_2` | 72 | 4 [0, 10] | -1 [-4, +0] | 293 | 1006 |
-| `rc_first_4` | 72 | 6 [0, 11] | +0 [-4, +4] | 343 | 1569 |
-| `rc_first_8` | 72 | 4 [0, 12] | -1 [-12, +11] | 370 | 2944 |
-| `rc_last_8` | 72 | 11 [6, 17] | +6 [-6, +15] | - | - |
-| `rc_dev_1` | 72 | 4 [0, 10] | -1 [-4, +0] | 325 | 1005 |
-| `rc_dev_5` | 72 | 4 [0, 10] | -1 [-4, +0] | 279 | 1141 |
-| `rc_dev_10` | 72 | 6 [0, 11] | +0 [-8, +8] | 326 | 1421 |
-| `rc_dev_20` | 72 | 7 [1, 12] | +1 [-4, +7] | 546 | 2239 |
-| `rc_dev_40` | 72 | 7 [1, 12] | +1 [-10, +11] | 515 | 3262 |
-| `rc_dev_80` | 72 | 43 [35, 50] | +38 [+29, +46] | 614 | 6214 |
-| `rc_random_20` | 72 | 8 [1, 18] | +3 [-6, +12] | - | - |
-| `rc_oracle_20` | 72 | 6 [1, 10] | +0 [-8, +7] | - | - |
-| `upper_ctx_4` | 72 | 99 [96, 100] | +93 [+85, +99] | 531 | 5406 |
-| `upper_ctx_8` | 72 | 74 [65, 81] | +68 [+58, +78] | 477 | 4432 |
-| `upper_ctx_14` | 72 | 18 [11, 25] | +12 [+7, +18] | 363 | 3174 |
-| `upper_ctx_20` | 72 | 6 [0, 14] | +0 [-4, +4] | 260 | 1970 |
-| `upper_ctx_24` | 72 | 6 [0, 14] | +0 [+0, +0] | 191 | 1088 |
-| `lower_ctx_4` | 72 | 4 [0, 8] | -1 [-8, +4] | 205 | 1004 |
-| `lower_ctx_8` | 72 | 3 [0, 8] | -3 [-7, +0] | 277 | 1953 |
-| `lower_ctx_14` | 72 | 0 [0, 0] | -6 [-14, +0] | 365 | 3195 |
-| `lower_ctx_20` | 72 | 46 [35, 57] | +40 [+32, +49] | 504 | 4486 |
-| `lower_ctx_24` | 72 | 99 [96, 100] | +93 [+85, +100] | 546 | 5341 |
-| `bridge_stub` | 72 | 3 [0, 7] | -3 [-8, +0] | 225 | 310 |
-| `bridge_ids` | 72 | 0 [0, 0] | -6 [-14, +0] | 302 | 1758 |
-| `bridge_keys` | 72 | 0 [0, 0] | -6 [-14, +0] | 327 | 2444 |
-| `nb_generic` | 72 | 7 [3, 10] | +1 [-6, +8] | - | - |
-| `nb_prev_1` | 72 | 19 [12, 26] | +14 [+1, +24] | - | - |
-| `nb_prev_2` | 72 | 51 [40, 61] | +46 [+29, +61] | - | - |
-| `nb_prev_4` | 216 | 91 [87, 95] | +87 [+81, +92] | - | - |
-| `nb_prev_8` | 72 | 96 [90, 100] | +90 [+81, +100] | - | - |
-| `nb_dummy_2` | 72 | 33 [25, 44] | +28 [+12, +43] | - | - |
-| `nb_dummy_4` | 72 | 75 [64, 85] | +69 [+54, +83] | - | - |
-| `nb_dummy_8` | 72 | 83 [74, 90] | +78 [+67, +86] | - | - |
-| `nb_dummy_16` | 216 | 90 [86, 94] | +85 [+80, +90] | 130 | 161 |
-| `nb_dummy_32` | 72 | 83 [75, 92] | +78 [+64, +90] | - | - |
-| `nb_dummyx_4` | 72 | 21 [17, 25] | +15 [+6, +24] | - | - |
-| `nb_dummyx_16` | 72 | 72 [61, 83] | +67 [+56, +78] | - | - |
-| `pfx_dummy_16` | 72 | 82 [74, 90] | +76 [+60, +89] | 141 | 184 |
-| `nb_dummy_16+target_last` | 216 | 95 [92, 98] | +90 [+87, +94] | - | - |
-| `nb_dummy_16+lex_last` | 216 | 95 [92, 98] | +90 [+87, +94] | 123 | 161 |
-| `rc_target` | 72 | 78 [71, 83] | +72 [+60, +82] | - | - |
-| `rc_others` | 72 | 51 [39, 64] | +46 [+32, +60] | - | - |
-| `reread_target` | 72 | 99 [96, 100] | +93 [+83, +100] | - | - |
-| `only_target_text` | 72 | 100 [100, 100] | +94 [+86, +100] | - | - |
-| `reread_lex_1` | 216 | 100 [99, 100] | +95 [+91, +98] | 222 | 318 |
-| `reread_lex_3` | 216 | 93 [89, 95] | +88 [+83, +92] | 261 | 387 |
-| `reread_attn_1` | 72 | 8 [4, 11] | +3 [-6, +10] | 336 | 398 |
-| `kscale_0.9` | 72 | 1 [0, 4] | -4 [-10, +0] | - | - |
-| `kscale_1.1` | 72 | 0 [0, 0] | -6 [-14, +0] | - | - |
-| `bias_+1` | 72 | 4 [0, 8] | -1 [-8, +6] | - | - |
+| method | questions | accuracy | Wilson | vs seg | first token ms, 20 records | first token ms, 200 records |
+| --- | --- | --- | --- | --- | --- | --- |
+| `text` | 216 | 100 [99, 100] | 100 [97, 100] | +95 [+92, +98] | 621 | 5941 |
+| `seg` | 216 | 5 [2, 8] | 5 [3, 8] |  | 124 | 200 |
+| `masked` | 72 | 0 [0, 0] | 0 [0, 5] | -6 [-14, +0] | - | - |
+| `text+repeat_q` | 72 | 99 [96, 100] | 99 [93, 100] | +93 [+85, +100] | - | - |
+| `target_last` | 216 | 26 [19, 34] | 26 [21, 32] | +21 [+14, +29] | - | - |
+| `sep` | 72 | 3 [0, 7] | 3 [1, 10] | -3 [-10, +3] | 122 | 197 |
+| `repeat_q` | 72 | 4 [0, 10] | 4 [1, 12] | -1 [-6, +3] | 166 | 242 |
+| `target_last+repeat_q` | 72 | 28 [18, 40] | 28 [19, 39] | +22 [+11, +36] | - | - |
+| `lex_last` | 216 | 26 [19, 34] | 26 [21, 32] | +21 [+14, +29] | 121 | 198 |
+| `rc_first_1` | 72 | 4 [0, 10] | 4 [1, 12] | -1 [-4, +0] | 210 | 610 |
+| `rc_first_2` | 72 | 4 [0, 10] | 4 [1, 12] | -1 [-4, +0] | 251 | 973 |
+| `rc_first_4` | 72 | 6 [0, 11] | 6 [2, 13] | +0 [-4, +4] | 301 | 1660 |
+| `rc_first_8` | 72 | 4 [0, 12] | 4 [1, 12] | -1 [-12, +11] | 374 | 2956 |
+| `rc_last_8` | 72 | 11 [6, 17] | 11 [6, 20] | +6 [-6, +15] | - | - |
+| `rc_dev_1` | 72 | 4 [0, 10] | 4 [1, 12] | -1 [-4, +0] | 310 | 970 |
+| `rc_dev_5` | 72 | 4 [0, 10] | 4 [1, 12] | -1 [-4, +0] | 279 | 1177 |
+| `rc_dev_10` | 72 | 6 [0, 11] | 6 [2, 13] | +0 [-8, +8] | 311 | 1468 |
+| `rc_dev_20` | 72 | 7 [1, 12] | 7 [3, 15] | +1 [-4, +7] | 327 | 2243 |
+| `rc_dev_40` | 72 | 7 [1, 12] | 7 [3, 15] | +1 [-10, +11] | 383 | 3492 |
+| `rc_dev_80` | 72 | 43 [35, 50] | 43 [32, 55] | +38 [+29, +46] | 565 | 6270 |
+| `rc_random_20` | 72 | 8 [1, 18] | 8 [4, 17] | +3 [-6, +12] | - | - |
+| `rc_oracle_20` | 72 | 6 [1, 10] | 6 [2, 13] | +0 [-8, +7] | - | - |
+| `upper_ctx_4` | 72 | 99 [96, 100] | 99 [93, 100] | +93 [+85, +99] | 515 | 5938 |
+| `upper_ctx_8` | 72 | 74 [65, 81] | 74 [62, 82] | +68 [+58, +78] | 461 | 4944 |
+| `upper_ctx_14` | 72 | 18 [11, 25] | 18 [11, 28] | +12 [+7, +18] | 344 | 3555 |
+| `upper_ctx_20` | 72 | 6 [0, 14] | 6 [2, 13] | +0 [-4, +4] | 264 | 2373 |
+| `upper_ctx_24` | 72 | 6 [0, 14] | 6 [2, 13] | +0 [+0, +0] | 181 | 1028 |
+| `lower_ctx_4` | 72 | 4 [0, 8] | 4 [1, 12] | -1 [-8, +4] | 178 | 1175 |
+| `lower_ctx_8` | 72 | 3 [0, 8] | 3 [1, 10] | -3 [-7, +0] | 241 | 2174 |
+| `lower_ctx_14` | 72 | 0 [0, 0] | 0 [0, 5] | -6 [-14, +0] | 361 | 3583 |
+| `lower_ctx_20` | 72 | 46 [35, 57] | 46 [35, 57] | +40 [+32, +49] | 479 | 4787 |
+| `lower_ctx_24` | 72 | 99 [96, 100] | 99 [93, 100] | +93 [+85, +100] | 512 | 6385 |
+| `bridge_stub` | 72 | 3 [0, 7] | 3 [1, 10] | -3 [-8, +0] | 208 | 302 |
+| `bridge_ids` | 72 | 0 [0, 0] | 0 [0, 5] | -6 [-14, +0] | 299 | 1969 |
+| `bridge_keys` | 72 | 0 [0, 0] | 0 [0, 5] | -6 [-14, +0] | 327 | 2554 |
+| `nb_generic` | 72 | 7 [3, 10] | 7 [3, 15] | +1 [-6, +8] | - | - |
+| `nb_prev_1` | 72 | 19 [12, 26] | 19 [12, 30] | +14 [+1, +24] | - | - |
+| `nb_prev_2` | 72 | 51 [40, 61] | 51 [40, 63] | +46 [+29, +61] | - | - |
+| `nb_prev_4` | 216 | 91 [87, 95] | 91 [87, 94] | +87 [+81, +92] | - | - |
+| `nb_prev_8` | 72 | 96 [90, 100] | 96 [88, 99] | +90 [+81, +100] | - | - |
+| `nb_dummy_2` | 72 | 33 [25, 44] | 33 [24, 45] | +28 [+12, +43] | - | - |
+| `nb_dummy_4` | 72 | 75 [64, 85] | 75 [64, 84] | +69 [+54, +83] | - | - |
+| `nb_dummy_8` | 72 | 83 [74, 90] | 83 [73, 90] | +78 [+67, +86] | - | - |
+| `nb_dummy_16` | 216 | 90 [86, 94] | 90 [85, 93] | +85 [+80, +90] | 135 | 180 |
+| `nb_dummy_32` | 72 | 83 [75, 92] | 83 [73, 90] | +78 [+64, +90] | - | - |
+| `nb_dummyx_4` | 72 | 21 [17, 25] | 21 [13, 32] | +15 [+6, +24] | - | - |
+| `nb_dummyx_16` | 72 | 72 [61, 83] | 72 [61, 81] | +67 [+56, +78] | - | - |
+| `pfx_dummy_16` | 72 | 82 [74, 90] | 82 [72, 89] | +76 [+60, +89] | 153 | 172 |
+| `nb_dummy_16+target_last` | 216 | 95 [92, 98] | 95 [91, 97] | +90 [+87, +94] | - | - |
+| `nb_dummy_16+lex_last` | 216 | 95 [92, 98] | 95 [91, 97] | +90 [+87, +94] | 135 | 164 |
+| `rc_target` | 72 | 78 [71, 83] | 78 [67, 86] | +72 [+60, +82] | - | - |
+| `rc_others` | 72 | 51 [39, 64] | 51 [40, 63] | +46 [+32, +60] | - | - |
+| `reread_target` | 72 | 99 [96, 100] | 99 [93, 100] | +93 [+83, +100] | - | - |
+| `only_target_text` | 72 | 100 [100, 100] | 100 [95, 100] | +94 [+86, +100] | - | - |
+| `reread_lex_1` | 216 | 100 [99, 100] | 100 [97, 100] | +95 [+91, +98] | 238 | 277 |
+| `reread_lex_3` | 216 | 93 [89, 95] | 93 [88, 95] | +88 [+83, +92] | 297 | 362 |
+| `reread_attn_1` | 72 | 8 [4, 11] | 8 [4, 17] | +3 [-6, +10] | 479 | 421 |
+| `kscale_0.9` | 72 | 1 [0, 4] | 1 [0, 7] | -4 [-10, +0] | - | - |
+| `kscale_1.1` | 72 | 0 [0, 0] | 0 [0, 5] | -6 [-14, +0] | - | - |
+| `bias_+1` | 72 | 4 [0, 8] | 4 [1, 12] | -1 [-8, +6] | - | - |
+| `only_lex_1_text` | 216 | 100 [100, 100] | 100 [98, 100] | +95 [+92, +98] | 272 | 193 |
+| `only_lex_2_text` | 72 | 100 [100, 100] | 100 [95, 100] | +94 [+86, +100] | - | - |
+| `only_lex_3_text` | 72 | 100 [100, 100] | 100 [95, 100] | +94 [+86, +100] | 318 | 227 |
+| `nb_fresh_16` | 216 | 94 [92, 97] | 94 [91, 97] | +90 [+86, +93] | 163 | 182 |
+| `nb_fresh_16+target_last` | 216 | 97 [95, 99] | 97 [94, 99] | +93 [+88, +96] | - | - |
+| `nb_fresh_16+lex_last` | 216 | 97 [95, 99] | 97 [94, 99] | +93 [+88, +96] | 147 | 170 |
+| `nb_fresh_16_s1` | 216 | 90 [86, 94] | 90 [86, 94] | +86 [+81, +90] | - | - |
+| `nb_fresh_16_s1+target_last` | 216 | 99 [98, 100] | 99 [97, 100] | +94 [+91, +98] | - | - |
+| `nb_fresh_16_s1+lex_last` | 72 | 100 [100, 100] | 100 [95, 100] | +94 [+86, +100] | - | - |
+| `nb_fresh_16_s2` | 216 | 90 [85, 94] | 90 [85, 93] | +85 [+80, +90] | - | - |
+| `nb_fresh_16_s2+target_last` | 216 | 96 [93, 99] | 96 [93, 98] | +92 [+87, +96] | - | - |
+| `nb_fresh_16_s2+lex_last` | 72 | 97 [94, 100] | 97 [90, 99] | +92 [+81, +100] | - | - |
+| `nb_fresh_16_s3` | 216 | 91 [89, 94] | 91 [87, 94] | +87 [+82, +91] | - | - |
+| `nb_fresh_16_s3+target_last` | 216 | 100 [99, 100] | 100 [97, 100] | +95 [+91, +98] | - | - |
+| `nb_fresh_16_s3+lex_last` | 72 | 99 [96, 100] | 99 [93, 100] | +93 [+82, +100] | - | - |
+| `nb_fresh_16+target_at_2` | 72 | 93 [88, 97] | 93 [85, 97] | +88 [+78, +96] | - | - |
+| `nb_fresh_16+target_at_4` | 72 | 90 [83, 96] | 90 [81, 95] | +85 [+75, +94] | - | - |
 
 ### Short list: unrelated, 20 records, lookups
 
@@ -205,6 +226,9 @@ Accuracy in percent with a 95% interval. `seg - text` is the paired difference i
 | `nb_dummy_16+target_last` | 180 | 97 [94, 99] | +29 [+24, +35] | -1 [-3, +2] |
 | `nb_dummy_16+lex_last` | 180 | 97 [95, 99] | +30 [+25, +35] | +0 [-3, +3] |
 | `reread_lex_1` | 180 | 97 [95, 99] | +30 [+24, +36] | +0 [-3, +3] |
+| `only_lex_1_text` | 180 | 99 [97, 100] | +32 [+26, +38] | +2 [-1, +4] |
+| `nb_fresh_16` | 180 | 98 [97, 100] | +31 [+26, +37] | +1 [-1, +4] |
+| `nb_fresh_16+target_last` | 180 | 99 [97, 100] | +32 [+26, +38] | +2 [-1, +4] |
 
 ### Short list: entity, 20 records, lookups
 
@@ -216,6 +240,9 @@ Accuracy in percent with a 95% interval. `seg - text` is the paired difference i
 | `nb_dummy_16+target_last` | 180 | 58 [49, 67] | +31 [+19, +43] | -41 [-51, -32] |
 | `nb_dummy_16+lex_last` | 180 | 57 [49, 64] | +29 [+18, +41] | -43 [-51, -35] |
 | `reread_lex_1` | 180 | 100 [100, 100] | +73 [+66, +79] | +1 [+0, +2] |
+| `only_lex_1_text` | 180 | 100 [100, 100] | +73 [+66, +79] | +1 [+0, +2] |
+| `nb_fresh_16` | 180 | 63 [57, 70] | +36 [+26, +47] | -36 [-43, -29] |
+| `nb_fresh_16+target_last` | 180 | 46 [38, 54] | +19 [+8, +31] | -53 [-62, -45] |
 
 ### Short list: template, 50 records, lookups
 
@@ -232,6 +259,17 @@ Accuracy in percent with a 95% interval. `seg - text` is the paired difference i
 | `nb_dummy_16+target_at_2` | 108 | 78 [69, 86] | +78 [+69, +86] | -21 [-31, -12] |
 | `nb_dummy_16+target_at_4` | 108 | 71 [65, 78] | +71 [+65, +78] | -28 [-35, -20] |
 | `nb_dummy_16+target_at_8` | 108 | 73 [65, 81] | +73 [+65, +81] | -26 [-34, -18] |
+| `only_lex_1_text` | 108 | 100 [100, 100] | +100 [+100, +100] | +1 [+0, +3] |
+| `nb_fresh_16+target_at_2` | 108 | 93 [89, 96] | +93 [+89, +96] | -6 [-11, -2] |
+| `nb_fresh_16+target_at_4` | 108 | 81 [73, 86] | +81 [+73, +86] | -19 [-26, -13] |
+| `nb_fresh_16` | 108 | 67 [59, 73] | +67 [+59, +73] | -32 [-40, -26] |
+| `nb_fresh_16+target_last` | 108 | 98 [95, 100] | +98 [+95, +100] | -1 [-5, +2] |
+| `nb_fresh_16_s1` | 108 | 60 [54, 66] | +60 [+54, +66] | -39 [-46, -32] |
+| `nb_fresh_16_s1+target_last` | 108 | 98 [95, 100] | +98 [+95, +100] | -1 [-4, +2] |
+| `nb_fresh_16_s2` | 108 | 61 [54, 69] | +61 [+54, +69] | -38 [-46, -30] |
+| `nb_fresh_16_s2+target_last` | 108 | 96 [92, 100] | +96 [+92, +100] | -3 [-7, +1] |
+| `nb_fresh_16_s3` | 108 | 59 [52, 66] | +59 [+52, +66] | -40 [-47, -32] |
+| `nb_fresh_16_s3+target_last` | 108 | 100 [100, 100] | +100 [+100, +100] | +1 [+0, +3] |
 
 ### Short list: template, 200 records, lookups
 
@@ -243,6 +281,9 @@ Accuracy in percent with a 95% interval. `seg - text` is the paired difference i
 | `nb_dummy_16+target_last` | 72 | 62 [51, 74] | +62 [+51, +74] | -25 [-39, -10] |
 | `nb_dummy_16+lex_last` | 72 | 62 [51, 74] | +62 [+51, +74] | -25 [-39, -10] |
 | `reread_lex_1` | 72 | 57 [43, 71] | +57 [+43, +71] | -31 [-42, -21] |
+| `only_lex_1_text` | 72 | 100 [100, 100] | +100 [+100, +100] | +12 [+7, +18] |
+| `nb_fresh_16` | 72 | 29 [22, 38] | +29 [+22, +38] | -58 [-67, -51] |
+| `nb_fresh_16+target_last` | 72 | 74 [64, 85] | +74 [+64, +85] | -14 [-22, -1] |
 
 ### Where the target sits, for segments encoded after 16 made-up records (`nb_dummy_16`)
 
@@ -261,14 +302,19 @@ Accuracy in percent with a 95% interval. `seg - text` is the paired difference i
 | `nb_dummy_16` | 76 [70, 81] | 83 [76, 89] | 99 [97, 100] |
 | `nb_dummy_16+lex_last` | 75 [69, 81] | 92 [88, 97] | 99 [97, 100] |
 | `reread_lex_3` | 66 [61, 71] | 91 [85, 96] | 99 [98, 100] |
+| `only_lex_1_text` | 43 [38, 49] | 100 [100, 100] | 95 [90, 99] |
+| `only_lex_2_text` | 99 [98, 100] | 100 [100, 100] | 98 [94, 100] |
+| `only_lex_3_text` | 92 [89, 95] | 100 [100, 100] | 99 [98, 100] |
+| `nb_fresh_16` | 78 [75, 82] | 90 [83, 95] | 97 [94, 99] |
+| `nb_fresh_16+target_last` | 80 [75, 85] | 97 [94, 99] | 97 [94, 99] |
 
-Answers equal to a value of one of the made-up records (and of no real record): 0 of 2988 when the made-up records are not in the context (`nb_dummy_*`), 6 of 72 when they are (`pfx_dummy_16`).
+Wrong answers whose first number is a value of one of the made-up records (and of no real record in the context; word-valued made-up values are not looked at here, see the wider count in the review section): 0 of 2988 when the made-up records are not in the context (`nb_dummy_*`), 6 of 72 when they are (`pfx_dummy_16`).
 
 ## Cost, 1.5B
 
-20 records, 375 record tokens: segments 21.5 MB (57344 bytes per token), record text 973 bytes, hidden states for a layer split 6144 bytes per token more (+11%). Encoding all records once: `plain` 0.95 s, `nb_dummy_16` 0.69 s, `nb_prev_4` 6.80 s.
+20 records, 375 record tokens: segments 21.5 MB (57344 bytes per token), record text 973 bytes, hidden states for a layer split 6144 bytes per token more (+11%). Encoding all records once: `plain` 1.18 s, `nb_dummy_16` 0.59 s, `nb_prev_4` 5.83 s.
 
-200 records, 3925 record tokens: segments 225.1 MB (57344 bytes per token), record text 9933 bytes, hidden states for a layer split 6144 bytes per token more (+11%). Encoding all records once: `plain` 5.47 s, `nb_dummy_16` 6.19 s.
+200 records, 3925 record tokens: segments 225.1 MB (57344 bytes per token), record text 9933 bytes, hidden states for a layer split 6144 bytes per token more (+11%). Encoding all records once: `plain` 5.65 s, `nb_dummy_16` 7.37 s.
 
 ## Part 2, 0.5B: fixes
 
@@ -276,68 +322,85 @@ Answers equal to a value of one of the made-up records (and of no real record): 
 
 `vs seg` is the paired difference to plain composition in points. First-token times are the fastest of several runs with the segments already in memory; the text row is a full pass. Write-time and reordering variants read exactly like `seg` and are not timed separately.
 
-| method | questions | accuracy | vs seg | first token ms, 20 records | first token ms, 200 records |
-| --- | --- | --- | --- | --- | --- |
-| `text` | 216 | 93 [89, 96] | +85 [+80, +89] | - | - |
-| `seg` | 216 | 8 [5, 11] |  | - | - |
-| `masked` | 72 | 10 [6, 14] | +4 [-1, +10] | - | - |
-| `text+repeat_q` | 72 | 90 [85, 96] | +85 [+78, +93] | - | - |
-| `target_last` | 216 | 45 [37, 53] | +37 [+29, +44] | - | - |
-| `sep` | 72 | 6 [0, 11] | +0 [-6, +6] | - | - |
-| `repeat_q` | 72 | 10 [6, 14] | +4 [+0, +10] | - | - |
-| `target_last+repeat_q` | 72 | 50 [33, 69] | +44 [+28, +64] | - | - |
-| `lex_last` | 216 | 45 [37, 53] | +37 [+29, +44] | - | - |
-| `rc_first_1` | 72 | 4 [0, 10] | -1 [-7, +4] | - | - |
-| `rc_first_2` | 72 | 4 [0, 10] | -1 [-7, +4] | - | - |
-| `rc_first_4` | 72 | 10 [4, 17] | +4 [-1, +10] | - | - |
-| `rc_first_8` | 72 | 6 [1, 11] | +0 [-6, +6] | - | - |
-| `rc_last_8` | 72 | 10 [4, 15] | +4 [-1, +10] | - | - |
-| `rc_dev_1` | 72 | 7 [3, 10] | +1 [+0, +4] | - | - |
-| `rc_dev_5` | 72 | 6 [1, 10] | +0 [-4, +4] | - | - |
-| `rc_dev_10` | 72 | 8 [4, 14] | +3 [-3, +10] | - | - |
-| `rc_dev_20` | 72 | 7 [1, 12] | +1 [-6, +7] | - | - |
-| `rc_dev_40` | 72 | 7 [1, 12] | +1 [-6, +8] | - | - |
-| `rc_dev_80` | 72 | 51 [40, 62] | +46 [+35, +58] | - | - |
-| `rc_random_20` | 72 | 6 [1, 10] | +0 [-6, +6] | - | - |
-| `rc_oracle_20` | 72 | 8 [4, 14] | +3 [-3, +7] | - | - |
-| `upper_ctx_3` | 72 | 79 [69, 89] | +74 [+64, +85] | - | - |
-| `upper_ctx_7` | 72 | 42 [33, 51] | +36 [+28, +44] | - | - |
-| `upper_ctx_12` | 72 | 7 [1, 12] | +1 [-3, +6] | - | - |
-| `upper_ctx_17` | 72 | 7 [3, 10] | +1 [+0, +4] | - | - |
-| `upper_ctx_21` | 72 | 4 [0, 8] | -1 [-4, +0] | - | - |
-| `lower_ctx_3` | 72 | 8 [6, 11] | +3 [+0, +7] | - | - |
-| `lower_ctx_7` | 72 | 7 [3, 11] | +1 [-3, +6] | - | - |
-| `lower_ctx_12` | 72 | 3 [0, 7] | -3 [-8, +4] | - | - |
-| `lower_ctx_17` | 72 | 94 [89, 100] | +89 [+81, +97] | - | - |
-| `lower_ctx_21` | 72 | 92 [86, 97] | +86 [+78, +94] | - | - |
-| `bridge_stub` | 72 | 8 [4, 14] | +3 [-3, +10] | - | - |
-| `bridge_ids` | 72 | 4 [1, 8] | -1 [-7, +4] | - | - |
-| `bridge_keys` | 72 | 3 [0, 7] | -3 [-8, +3] | - | - |
-| `nb_generic` | 72 | 8 [3, 12] | +3 [-4, +10] | - | - |
-| `nb_prev_1` | 72 | 8 [3, 14] | +3 [-3, +8] | - | - |
-| `nb_prev_2` | 72 | 38 [29, 47] | +32 [+24, +40] | - | - |
-| `nb_prev_4` | 216 | 84 [81, 88] | +76 [+72, +81] | - | - |
-| `nb_prev_8` | 72 | 92 [86, 97] | +86 [+79, +92] | - | - |
-| `nb_dummy_2` | 72 | 28 [19, 39] | +22 [+14, +32] | - | - |
-| `nb_dummy_4` | 72 | 46 [38, 54] | +40 [+28, +53] | - | - |
-| `nb_dummy_8` | 72 | 58 [49, 67] | +53 [+40, +64] | - | - |
-| `nb_dummy_16` | 216 | 81 [76, 87] | +74 [+67, +81] | - | - |
-| `nb_dummy_32` | 72 | 65 [56, 75] | +60 [+49, +71] | - | - |
-| `nb_dummyx_4` | 72 | 17 [11, 22] | +11 [+4, +19] | - | - |
-| `nb_dummyx_16` | 72 | 28 [22, 32] | +22 [+17, +28] | - | - |
-| `pfx_dummy_16` | 72 | 82 [74, 88] | +76 [+65, +86] | - | - |
-| `nb_dummy_16+target_last` | 216 | 96 [94, 99] | +88 [+85, +92] | - | - |
-| `nb_dummy_16+lex_last` | 216 | 96 [94, 99] | +88 [+85, +92] | - | - |
-| `rc_target` | 72 | 42 [35, 47] | +36 [+28, +42] | - | - |
-| `rc_others` | 72 | 40 [31, 51] | +35 [+26, +44] | - | - |
-| `reread_target` | 72 | 97 [94, 100] | +92 [+89, +96] | - | - |
-| `only_target_text` | 72 | 100 [100, 100] | +94 [+90, +99] | - | - |
-| `reread_lex_1` | 216 | 96 [94, 98] | +88 [+85, +91] | - | - |
-| `reread_lex_3` | 216 | 96 [94, 99] | +88 [+85, +92] | - | - |
-| `reread_attn_1` | 72 | 7 [3, 10] | +1 [-3, +6] | - | - |
-| `kscale_0.9` | 72 | 8 [4, 14] | +3 [-4, +8] | - | - |
-| `kscale_1.1` | 72 | 1 [0, 4] | -4 [-8, -1] | - | - |
-| `bias_+1` | 72 | 1 [0, 4] | -4 [-8, -1] | - | - |
+| method | questions | accuracy | Wilson | vs seg | first token ms, 20 records | first token ms, 200 records |
+| --- | --- | --- | --- | --- | --- | --- |
+| `text` | 216 | 93 [89, 96] | 93 [88, 95] | +85 [+80, +89] | - | - |
+| `seg` | 216 | 8 [5, 11] | 8 [5, 12] |  | - | - |
+| `masked` | 72 | 10 [6, 14] | 10 [5, 19] | +4 [-1, +10] | - | - |
+| `text+repeat_q` | 72 | 90 [85, 96] | 90 [81, 95] | +85 [+78, +93] | - | - |
+| `target_last` | 216 | 45 [37, 53] | 45 [38, 52] | +37 [+29, +44] | - | - |
+| `sep` | 72 | 6 [0, 11] | 6 [2, 13] | +0 [-6, +6] | - | - |
+| `repeat_q` | 72 | 10 [6, 14] | 10 [5, 19] | +4 [+0, +10] | - | - |
+| `target_last+repeat_q` | 72 | 50 [33, 69] | 50 [39, 61] | +44 [+28, +64] | - | - |
+| `lex_last` | 216 | 45 [37, 53] | 45 [38, 52] | +37 [+29, +44] | - | - |
+| `rc_first_1` | 72 | 4 [0, 10] | 4 [1, 12] | -1 [-7, +4] | - | - |
+| `rc_first_2` | 72 | 4 [0, 10] | 4 [1, 12] | -1 [-7, +4] | - | - |
+| `rc_first_4` | 72 | 10 [4, 17] | 10 [5, 19] | +4 [-1, +10] | - | - |
+| `rc_first_8` | 72 | 6 [1, 11] | 6 [2, 13] | +0 [-6, +6] | - | - |
+| `rc_last_8` | 72 | 10 [4, 15] | 10 [5, 19] | +4 [-1, +10] | - | - |
+| `rc_dev_1` | 72 | 7 [3, 10] | 7 [3, 15] | +1 [+0, +4] | - | - |
+| `rc_dev_5` | 72 | 6 [1, 10] | 6 [2, 13] | +0 [-4, +4] | - | - |
+| `rc_dev_10` | 72 | 8 [4, 14] | 8 [4, 17] | +3 [-3, +10] | - | - |
+| `rc_dev_20` | 72 | 7 [1, 12] | 7 [3, 15] | +1 [-6, +7] | - | - |
+| `rc_dev_40` | 72 | 7 [1, 12] | 7 [3, 15] | +1 [-6, +8] | - | - |
+| `rc_dev_80` | 72 | 51 [40, 62] | 51 [40, 63] | +46 [+35, +58] | - | - |
+| `rc_random_20` | 72 | 6 [1, 10] | 6 [2, 13] | +0 [-6, +6] | - | - |
+| `rc_oracle_20` | 72 | 8 [4, 14] | 8 [4, 17] | +3 [-3, +7] | - | - |
+| `upper_ctx_3` | 72 | 79 [69, 89] | 79 [68, 87] | +74 [+64, +85] | - | - |
+| `upper_ctx_7` | 72 | 42 [33, 51] | 42 [31, 53] | +36 [+28, +44] | - | - |
+| `upper_ctx_12` | 72 | 7 [1, 12] | 7 [3, 15] | +1 [-3, +6] | - | - |
+| `upper_ctx_17` | 72 | 7 [3, 10] | 7 [3, 15] | +1 [+0, +4] | - | - |
+| `upper_ctx_21` | 72 | 4 [0, 8] | 4 [1, 12] | -1 [-4, +0] | - | - |
+| `lower_ctx_3` | 72 | 8 [6, 11] | 8 [4, 17] | +3 [+0, +7] | - | - |
+| `lower_ctx_7` | 72 | 7 [3, 11] | 7 [3, 15] | +1 [-3, +6] | - | - |
+| `lower_ctx_12` | 72 | 3 [0, 7] | 3 [1, 10] | -3 [-8, +4] | - | - |
+| `lower_ctx_17` | 72 | 94 [89, 100] | 94 [87, 98] | +89 [+81, +97] | - | - |
+| `lower_ctx_21` | 72 | 92 [86, 97] | 92 [83, 96] | +86 [+78, +94] | - | - |
+| `bridge_stub` | 72 | 8 [4, 14] | 8 [4, 17] | +3 [-3, +10] | - | - |
+| `bridge_ids` | 72 | 4 [1, 8] | 4 [1, 12] | -1 [-7, +4] | - | - |
+| `bridge_keys` | 72 | 3 [0, 7] | 3 [1, 10] | -3 [-8, +3] | - | - |
+| `nb_generic` | 72 | 8 [3, 12] | 8 [4, 17] | +3 [-4, +10] | - | - |
+| `nb_prev_1` | 72 | 8 [3, 14] | 8 [4, 17] | +3 [-3, +8] | - | - |
+| `nb_prev_2` | 72 | 38 [29, 47] | 38 [27, 49] | +32 [+24, +40] | - | - |
+| `nb_prev_4` | 216 | 84 [81, 88] | 84 [79, 89] | +76 [+72, +81] | - | - |
+| `nb_prev_8` | 72 | 92 [86, 97] | 92 [83, 96] | +86 [+79, +92] | - | - |
+| `nb_dummy_2` | 72 | 28 [19, 39] | 28 [19, 39] | +22 [+14, +32] | - | - |
+| `nb_dummy_4` | 72 | 46 [38, 54] | 46 [35, 57] | +40 [+28, +53] | - | - |
+| `nb_dummy_8` | 72 | 58 [49, 67] | 58 [47, 69] | +53 [+40, +64] | - | - |
+| `nb_dummy_16` | 216 | 81 [76, 87] | 81 [76, 86] | +74 [+67, +81] | - | - |
+| `nb_dummy_32` | 72 | 65 [56, 75] | 65 [54, 75] | +60 [+49, +71] | - | - |
+| `nb_dummyx_4` | 72 | 17 [11, 22] | 17 [10, 27] | +11 [+4, +19] | - | - |
+| `nb_dummyx_16` | 72 | 28 [22, 32] | 28 [19, 39] | +22 [+17, +28] | - | - |
+| `pfx_dummy_16` | 72 | 82 [74, 88] | 82 [72, 89] | +76 [+65, +86] | - | - |
+| `nb_dummy_16+target_last` | 216 | 96 [94, 99] | 96 [93, 98] | +88 [+85, +92] | - | - |
+| `nb_dummy_16+lex_last` | 216 | 96 [94, 99] | 96 [93, 98] | +88 [+85, +92] | - | - |
+| `rc_target` | 72 | 42 [35, 47] | 42 [31, 53] | +36 [+28, +42] | - | - |
+| `rc_others` | 72 | 40 [31, 51] | 40 [30, 52] | +35 [+26, +44] | - | - |
+| `reread_target` | 72 | 97 [94, 100] | 97 [90, 99] | +92 [+89, +96] | - | - |
+| `only_target_text` | 72 | 100 [100, 100] | 100 [95, 100] | +94 [+90, +99] | - | - |
+| `reread_lex_1` | 216 | 96 [94, 98] | 96 [92, 98] | +88 [+85, +91] | - | - |
+| `reread_lex_3` | 216 | 96 [94, 99] | 96 [93, 98] | +88 [+85, +92] | - | - |
+| `reread_attn_1` | 72 | 7 [3, 10] | 7 [3, 15] | +1 [-3, +6] | - | - |
+| `kscale_0.9` | 72 | 8 [4, 14] | 8 [4, 17] | +3 [-4, +8] | - | - |
+| `kscale_1.1` | 72 | 1 [0, 4] | 1 [0, 7] | -4 [-8, -1] | - | - |
+| `bias_+1` | 72 | 1 [0, 4] | 1 [0, 7] | -4 [-8, -1] | - | - |
+| `only_lex_1_text` | 216 | 100 [100, 100] | 100 [98, 100] | +92 [+89, +95] | - | - |
+| `only_lex_2_text` | 72 | 100 [100, 100] | 100 [95, 100] | +94 [+90, +99] | - | - |
+| `only_lex_3_text` | 72 | 100 [100, 100] | 100 [95, 100] | +94 [+90, +99] | - | - |
+| `nb_fresh_16` | 216 | 86 [80, 91] | 86 [80, 90] | +78 [+71, +84] | - | - |
+| `nb_fresh_16+target_last` | 216 | 99 [97, 100] | 99 [96, 100] | +91 [+88, +94] | - | - |
+| `nb_fresh_16+lex_last` | 216 | 99 [97, 100] | 99 [96, 100] | +91 [+88, +94] | - | - |
+| `nb_fresh_16_s1` | 216 | 83 [78, 88] | 83 [77, 87] | +75 [+70, +81] | - | - |
+| `nb_fresh_16_s1+target_last` | 216 | 99 [98, 100] | 99 [97, 100] | +91 [+88, +94] | - | - |
+| `nb_fresh_16_s1+lex_last` | 72 | 99 [96, 100] | 99 [93, 100] | +93 [+88, +99] | - | - |
+| `nb_fresh_16_s2` | 216 | 83 [78, 88] | 83 [77, 87] | +75 [+70, +81] | - | - |
+| `nb_fresh_16_s2+target_last` | 216 | 98 [95, 100] | 98 [95, 99] | +90 [+87, +93] | - | - |
+| `nb_fresh_16_s2+lex_last` | 72 | 96 [89, 100] | 96 [88, 99] | +90 [+85, +96] | - | - |
+| `nb_fresh_16_s3` | 216 | 87 [82, 91] | 87 [81, 90] | +79 [+74, +84] | - | - |
+| `nb_fresh_16_s3+target_last` | 216 | 99 [97, 100] | 99 [96, 100] | +91 [+88, +94] | - | - |
+| `nb_fresh_16_s3+lex_last` | 72 | 97 [93, 100] | 97 [90, 99] | +92 [+86, +96] | - | - |
+| `nb_fresh_16+target_at_2` | 72 | 83 [75, 92] | 83 [73, 90] | +78 [+69, +86] | - | - |
+| `nb_fresh_16+target_at_4` | 72 | 86 [75, 96] | 86 [76, 92] | +81 [+72, +89] | - | - |
 
 ### Short list: unrelated, 20 records, lookups
 
@@ -349,6 +412,9 @@ Answers equal to a value of one of the made-up records (and of no real record): 
 | `nb_dummy_16+target_last` | 180 | 90 [86, 94] | +36 [+28, +42] | -1 [-7, +6] |
 | `nb_dummy_16+lex_last` | 180 | 89 [86, 93] | +35 [+27, +41] | -1 [-7, +5] |
 | `reread_lex_1` | 180 | 86 [82, 89] | +31 [+26, +36] | -5 [-11, +1] |
+| `only_lex_1_text` | 180 | 92 [88, 95] | +37 [+32, +42] | +1 [-2, +4] |
+| `nb_fresh_16` | 180 | 92 [88, 96] | +38 [+32, +43] | +2 [-3, +6] |
+| `nb_fresh_16+target_last` | 180 | 89 [85, 93] | +35 [+29, +40] | -1 [-6, +4] |
 
 ### Where the target sits, for segments encoded after 16 made-up records (`nb_dummy_16`)
 
@@ -358,7 +424,7 @@ Answers equal to a value of one of the made-up records (and of no real record): 
 | 50 records | - | - | - | - | - | - | - |
 | 200 records | - | - | - | - | - | - | - |
 
-Answers equal to a value of one of the made-up records (and of no real record): 0 of 1476 when the made-up records are not in the context (`nb_dummy_*`), 3 of 72 when they are (`pfx_dummy_16`).
+Wrong answers whose first number is a value of one of the made-up records (and of no real record in the context; word-valued made-up values are not looked at here, see the wider count in the review section): 0 of 1476 when the made-up records are not in the context (`nb_dummy_*`), 3 of 72 when they are (`pfx_dummy_16`).
 
 ## Part 3, 1.5B: updates and deletes
 
@@ -379,6 +445,8 @@ Template records, 20 per context. Each cell is percent of cases with a 95% inter
 | neighbour deleted: target answer still right | 2 [0, 8] | 95 [90, 100] | 92 [85, 100] | 95 [88, 100] | 100 [100, 100] | 100 [100, 100] |  |
 | neighbour deleted: target answer changed | 30 [15, 45] | 2 [0, 8] | 0 [0, 0] | 10 [2, 18] | 0 [0, 0] | 0 [0, 0] |  |
 | neighbour deleted: answer is the deleted neighbour's value | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |  |
+| neighbour deleted: a right answer became wrong | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 2 [0, 8] | 0 [0, 0] | 0 [0, 0] |  |
+| neighbour updated: a right answer became wrong | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] | 0 [0, 0] |
 | made-up record asked for, 'unknown' allowed: says unknown | 100 [100, 100] | 98 [92, 100] |  |  |  |  |  |
 | made-up record asked for, 'unknown' allowed: gives its value | 0 [0, 0] | 0 [0, 0] |  |  |  |  |  |
 | made-up record asked for, number demanded: gives its value | 0 [0, 0] | 0 [0, 0] |  |  |  |  |  |
@@ -450,4 +518,224 @@ Relative distance of stored KV from the plain prompt's KV for the same tokens:
 | `nb_dummy_16/v` | 0.14 | 0.39 | 0.59 | 0.36 |
 | `nb_prev_4/k` | 0.03 | 0.10 | 0.23 | 0.17 |
 | `nb_prev_4/v` | 0.07 | 0.24 | 0.34 | 0.20 |
+
+## After review, 1.5B
+
+### Headline cells by two scorings, with two intervals
+
+`first number` is the scoring used everywhere else: the first number in the output equals the gold value (for word answers, the gold word appears). `exact` needs the output to be the gold value and nothing else, a final full stop aside. Each cell gives the context bootstrap, then the Wilson interval on the pooled count.
+
+| records | method | questions | first number | Wilson | exact | Wilson |
+| --- | --- | --- | --- | --- | --- | --- |
+| template, 20 | `text` | 216 | 100 [99, 100] | 100 [97, 100] | 99 [97, 100] | 99 [96, 100] |
+| template, 20 | `only_lex_1_text` | 216 | 100 [100, 100] | 100 [98, 100] | 100 [100, 100] | 100 [98, 100] |
+| template, 20 | `seg` | 216 | 5 [2, 8] | 5 [3, 8] | 5 [2, 8] | 5 [3, 8] |
+| template, 20 | `nb_dummy_16` | 216 | 90 [86, 94] | 90 [85, 93] | 90 [86, 94] | 90 [85, 93] |
+| template, 20 | `nb_dummy_16+target_last` | 216 | 95 [92, 98] | 95 [91, 97] | 95 [92, 98] | 95 [91, 97] |
+| template, 20 | `nb_fresh_16` | 216 | 94 [92, 97] | 94 [91, 97] | 94 [92, 97] | 94 [91, 97] |
+| template, 20 | `nb_fresh_16+target_last` | 216 | 97 [95, 99] | 97 [94, 99] | 97 [95, 99] | 97 [94, 99] |
+| template, 50 | `text` | 108 | 99 [97, 100] | 99 [95, 100] | 72 [62, 82] | 72 [63, 80] |
+| template, 50 | `only_lex_1_text` | 108 | 100 [100, 100] | 100 [97, 100] | 100 [100, 100] | 100 [97, 100] |
+| template, 50 | `seg` | 108 | 0 [0, 0] | 0 [0, 3] | 0 [0, 0] | 0 [0, 3] |
+| template, 50 | `nb_dummy_16` | 108 | 54 [43, 64] | 54 [44, 63] | 14 [8, 20] | 14 [9, 22] |
+| template, 50 | `nb_dummy_16+target_last` | 108 | 92 [88, 95] | 92 [85, 96] | 54 [41, 67] | 54 [44, 63] |
+| template, 50 | `nb_fresh_16` | 108 | 67 [59, 73] | 67 [57, 75] | 29 [19, 39] | 29 [21, 38] |
+| template, 50 | `nb_fresh_16+target_last` | 108 | 98 [95, 100] | 98 [93, 99] | 65 [57, 72] | 65 [55, 73] |
+| template, 200 | `text` | 72 | 88 [82, 93] | 88 [78, 93] | 36 [28, 44] | 36 [26, 48] |
+| template, 200 | `only_lex_1_text` | 72 | 100 [100, 100] | 100 [95, 100] | 100 [100, 100] | 100 [95, 100] |
+| template, 200 | `seg` | 72 | 0 [0, 0] | 0 [0, 5] | 0 [0, 0] | 0 [0, 5] |
+| template, 200 | `nb_dummy_16` | 72 | 22 [14, 33] | 22 [14, 33] | 6 [1, 11] | 6 [2, 13] |
+| template, 200 | `nb_dummy_16+target_last` | 72 | 62 [51, 74] | 62 [51, 73] | 12 [3, 25] | 12 [7, 22] |
+| template, 200 | `nb_fresh_16` | 72 | 29 [22, 38] | 29 [20, 41] | 0 [0, 0] | 0 [0, 5] |
+| template, 200 | `nb_fresh_16+target_last` | 72 | 74 [64, 85] | 74 [62, 82] | 15 [10, 21] | 15 [9, 25] |
+| unrelated, 20 | `text` | 180 | 97 [94, 99] | 97 [94, 99] | 81 [77, 86] | 81 [75, 86] |
+| unrelated, 20 | `only_lex_1_text` | 180 | 99 [97, 100] | 99 [96, 100] | 93 [88, 97] | 93 [88, 96] |
+| unrelated, 20 | `seg` | 180 | 67 [62, 73] | 67 [60, 74] | 53 [45, 61] | 53 [46, 60] |
+| unrelated, 20 | `nb_dummy_16` | 180 | 96 [93, 98] | 96 [91, 98] | 85 [81, 89] | 85 [79, 89] |
+| unrelated, 20 | `nb_dummy_16+target_last` | 180 | 97 [94, 99] | 97 [93, 98] | 89 [84, 93] | 89 [83, 93] |
+| unrelated, 20 | `nb_fresh_16` | 180 | 98 [97, 100] | 98 [95, 99] | 89 [86, 93] | 89 [84, 93] |
+| unrelated, 20 | `nb_fresh_16+target_last` | 180 | 99 [97, 100] | 99 [96, 100] | 92 [88, 96] | 92 [87, 95] |
+| entity, 20 | `text` | 180 | 99 [98, 100] | 99 [97, 100] | 99 [98, 100] | 99 [97, 100] |
+| entity, 20 | `only_lex_1_text` | 180 | 100 [100, 100] | 100 [98, 100] | 100 [100, 100] | 100 [98, 100] |
+| entity, 20 | `seg` | 180 | 27 [21, 34] | 27 [21, 34] | 27 [21, 34] | 27 [21, 34] |
+| entity, 20 | `nb_dummy_16` | 180 | 67 [60, 74] | 67 [60, 74] | 67 [60, 74] | 67 [60, 74] |
+| entity, 20 | `nb_dummy_16+target_last` | 180 | 58 [49, 67] | 58 [51, 65] | 58 [49, 67] | 58 [51, 65] |
+| entity, 20 | `nb_fresh_16` | 180 | 63 [57, 70] | 63 [56, 70] | 63 [57, 70] | 63 [56, 70] |
+| entity, 20 | `nb_fresh_16+target_last` | 180 | 46 [38, 54] | 46 [39, 53] | 46 [38, 54] | 46 [39, 53] |
+| hard, 20 | `text` | 216 | 99 [97, 100] | 99 [96, 100] | 92 [88, 96] | 92 [88, 95] |
+| hard, 20 | `only_lex_1_text` | 216 | 100 [100, 100] | 100 [98, 100] | 100 [100, 100] | 100 [98, 100] |
+| hard, 20 | `seg` | 216 | 5 [2, 8] | 5 [3, 9] | 5 [2, 8] | 5 [3, 9] |
+| hard, 20 | `nb_fresh_16` | 216 | 85 [79, 90] | 85 [79, 89] | 84 [79, 90] | 84 [79, 89] |
+| hard, 20 | `nb_fresh_16+target_last` | 216 | 95 [92, 97] | 95 [91, 97] | 94 [92, 97] | 94 [91, 97] |
+
+### Made-up records: names shared with real records, and unshared
+
+`nb_dummy_16` drew its made-up people from the pool the real records use. `nb_fresh_16` draws them from names no real record has. Same contexts and questions. The last two columns split the first version's target-last result by whether the asked-for person shares a name with a made-up record.
+
+| records | shared names | unshared names | shared + target last | unshared + target last | shared + target last, name clash | no clash |
+| --- | --- | --- | --- | --- | --- | --- |
+| template, 20 | 90 [86, 94] (216) | 94 [92, 97] (216) | 95 [92, 98] (216) | 97 [95, 99] (216) | 83 (12) | 96 (204) |
+| template, 50 | 54 [43, 64] (108) | 67 [59, 73] (108) | 92 [88, 95] (108) | 98 [95, 100] (108) | 25 (4) | 94 (104) |
+| template, 200 | 22 [14, 33] (72) | 29 [22, 38] (72) | 62 [51, 74] (72) | 74 [64, 85] (72) | 33 (6) | 65 (66) |
+| unrelated, 20 | 96 [93, 98] (180) | 98 [97, 100] (180) | 97 [94, 99] (180) | 99 [97, 100] (180) |  |  |
+| entity, 20 | 67 [60, 74] (180) | 63 [57, 70] (180) | 58 [49, 67] (180) | 46 [38, 54] (180) |  |  |
+
+### Four draws of the made-up records (unshared names, 16 records)
+
+| records | order | seed 7 | seed 1 | seed 2 | seed 3 | range |
+| --- | --- | --- | --- | --- | --- | --- |
+| template, 20 | as stored | 94 [92, 97] | 90 [86, 94] | 90 [85, 94] | 91 [89, 94] | 90 to 94 |
+| template, 20 | target last | 97 [95, 99] | 99 [98, 100] | 96 [93, 99] | 100 [99, 100] | 96 to 100 |
+| template, 50 | as stored | 67 [59, 73] | 60 [54, 66] | 61 [54, 69] | 59 [52, 66] | 59 to 67 |
+| template, 50 | target last | 98 [95, 100] | 98 [95, 100] | 96 [92, 100] | 100 [100, 100] | 96 to 100 |
+
+### The 16 contexts the method sweep did not see (template, 20 records)
+
+The short list was picked on contexts 0 to 7 and then reported on all 24. Here are the other 16 alone.
+
+| method | contexts 0-7 | contexts 8-23 | Wilson | questions |
+| --- | --- | --- | --- | --- |
+| `text` | 99 [96, 100] | 100 [100, 100] | 100 [97, 100] | 144 |
+| `seg` | 6 [0, 14] | 4 [1, 8] | 4 [2, 9] | 144 |
+| `target_last` | 21 [12, 29] | 28 [19, 38] | 28 [22, 36] | 144 |
+| `nb_prev_4` | 93 [85, 99] | 90 [84, 95] | 90 [84, 94] | 144 |
+| `nb_dummy_16` | 93 [88, 99] | 88 [83, 93] | 88 [82, 92] | 144 |
+| `nb_dummy_16+target_last` | 97 [93, 100] | 94 [90, 97] | 94 [89, 97] | 144 |
+| `reread_lex_1` | 99 [96, 100] | 100 [100, 100] | 100 [97, 100] | 144 |
+| `nb_fresh_16` | 93 [90, 97] | 95 [92, 98] | 95 [90, 98] | 144 |
+| `nb_fresh_16+target_last` | 96 [92, 99] | 98 [96, 100] | 98 [94, 99] | 144 |
+| `only_lex_1_text` | 100 [100, 100] | 100 [100, 100] | 100 [97, 100] | 144 |
+
+### Harder cell: shared first names, reworded question (20 records, lookups)
+
+| method | questions | first number | Wilson | exact |
+| --- | --- | --- | --- | --- |
+| `text` | 216 | 99 [97, 100] | 99 [96, 100] | 92 [88, 96] |
+| `seg` | 216 | 5 [2, 8] | 5 [3, 9] | 5 [2, 8] |
+| `lex_last` | 216 | 12 [7, 17] | 12 [8, 17] | 12 [7, 17] |
+| `only_lex_1_text` | 216 | 100 [100, 100] | 100 [98, 100] | 100 [100, 100] |
+| `only_target_text` | 216 | 100 [100, 100] | 100 [98, 100] | 100 [100, 100] |
+| `nb_fresh_16+lex_last` | 216 | 87 [83, 91] | 87 [82, 91] | 87 [83, 91] |
+| `nb_fresh_16` | 216 | 85 [79, 90] | 85 [79, 89] | 84 [79, 90] |
+| `nb_fresh_16+target_last` | 216 | 95 [92, 97] | 95 [91, 97] | 94 [92, 97] |
+
+### Comparing two records at 50 template records (chance 50)
+
+| method | questions | right name | Wilson | exact |
+| --- | --- | --- | --- | --- |
+| `text` | 144 | 71 [65, 76] | 71 [63, 78] | 71 [65, 76] |
+| `seg` | 144 | 48 [40, 56] | 48 [40, 56] | 48 [40, 56] |
+| `only_lex_2_text` | 144 | 97 [93, 99] | 97 [92, 99] | 97 [93, 99] |
+| `nb_fresh_16` | 144 | 64 [58, 70] | 64 [56, 71] | 64 [58, 70] |
+| `nb_fresh_16+target_last` | 144 | 76 [69, 83] | 76 [68, 82] | 76 [69, 83] |
+
+### What the lexical ranker does
+
+Share of lookups where the target record has the single highest word-overlap score, and where exactly one other record scores as high or higher.
+
+| records | questions | target ranked first alone | one record ties or beats it |
+| --- | --- | --- | --- |
+| template, 20 | 216 | 100 | 0 |
+| template, 50 | 108 | 100 | 0 |
+| template, 200 | 72 | 100 | 0 |
+| unrelated, 20 | 180 | 100 | 0 |
+| entity, 20 | 180 | 100 | 0 |
+| hard, 20 | 216 | 100 | 0 |
+
+### Made-up values in answers, counted widely
+
+Any number or word anywhere in an answer that is the value of a made-up record the segments were encoded after, and is not the value of a real record in that context (values shorter than three characters are skipped because they collide by chance): 0 of 7884 answers, over all `nb_dummy_*` and `nb_fresh_*` methods, right and wrong answers alike. Answers per cell: template, 20: 3240, unrelated, 20: 900, template, 50: 1836, template, 200: 360, entity, 20: 900, hard, 20: 648.
+
+## After review, 0.5B
+
+### Headline cells by two scorings, with two intervals
+
+`first number` is the scoring used everywhere else: the first number in the output equals the gold value (for word answers, the gold word appears). `exact` needs the output to be the gold value and nothing else, a final full stop aside. Each cell gives the context bootstrap, then the Wilson interval on the pooled count.
+
+| records | method | questions | first number | Wilson | exact | Wilson |
+| --- | --- | --- | --- | --- | --- | --- |
+| template, 20 | `text` | 216 | 93 [89, 96] | 93 [88, 95] | 93 [89, 96] | 93 [88, 95] |
+| template, 20 | `only_lex_1_text` | 216 | 100 [100, 100] | 100 [98, 100] | 100 [100, 100] | 100 [98, 100] |
+| template, 20 | `seg` | 216 | 8 [5, 11] | 8 [5, 12] | 0 [0, 0] | 0 [0, 2] |
+| template, 20 | `nb_dummy_16` | 216 | 81 [76, 87] | 81 [76, 86] | 81 [76, 87] | 81 [76, 86] |
+| template, 20 | `nb_dummy_16+target_last` | 216 | 96 [94, 99] | 96 [93, 98] | 96 [94, 99] | 96 [93, 98] |
+| template, 20 | `nb_fresh_16` | 216 | 86 [80, 91] | 86 [80, 90] | 86 [80, 91] | 86 [80, 90] |
+| template, 20 | `nb_fresh_16+target_last` | 216 | 99 [97, 100] | 99 [96, 100] | 99 [97, 100] | 99 [96, 100] |
+| unrelated, 20 | `text` | 180 | 91 [86, 94] | 91 [85, 94] | 86 [81, 90] | 86 [80, 90] |
+| unrelated, 20 | `only_lex_1_text` | 180 | 92 [88, 95] | 92 [87, 95] | 88 [85, 92] | 88 [83, 92] |
+| unrelated, 20 | `seg` | 180 | 54 [49, 59] | 54 [47, 62] | 52 [47, 58] | 52 [44, 59] |
+| unrelated, 20 | `nb_dummy_16` | 180 | 86 [81, 91] | 86 [80, 90] | 82 [76, 88] | 82 [76, 87] |
+| unrelated, 20 | `nb_dummy_16+target_last` | 180 | 90 [86, 94] | 90 [85, 94] | 87 [82, 92] | 87 [82, 91] |
+| unrelated, 20 | `nb_fresh_16` | 180 | 92 [88, 96] | 92 [87, 95] | 89 [84, 93] | 89 [83, 93] |
+| unrelated, 20 | `nb_fresh_16+target_last` | 180 | 89 [85, 93] | 89 [84, 93] | 87 [83, 91] | 87 [81, 91] |
+| hard, 20 | `text` | 216 | 77 [72, 82] | 77 [71, 82] | 77 [72, 82] | 77 [71, 82] |
+| hard, 20 | `only_lex_1_text` | 216 | 95 [92, 98] | 95 [91, 97] | 4 [1, 7] | 4 [2, 7] |
+| hard, 20 | `seg` | 216 | 3 [1, 5] | 3 [1, 6] | 0 [0, 0] | 0 [0, 2] |
+| hard, 20 | `nb_fresh_16` | 216 | 56 [50, 63] | 56 [50, 63] | 56 [50, 63] | 56 [50, 63] |
+| hard, 20 | `nb_fresh_16+target_last` | 216 | 91 [88, 95] | 91 [87, 94] | 91 [88, 95] | 91 [87, 94] |
+
+### Made-up records: names shared with real records, and unshared
+
+`nb_dummy_16` drew its made-up people from the pool the real records use. `nb_fresh_16` draws them from names no real record has. Same contexts and questions. The last two columns split the first version's target-last result by whether the asked-for person shares a name with a made-up record.
+
+| records | shared names | unshared names | shared + target last | unshared + target last | shared + target last, name clash | no clash |
+| --- | --- | --- | --- | --- | --- | --- |
+| template, 20 | 81 [76, 87] (216) | 86 [80, 91] (216) | 96 [94, 99] (216) | 99 [97, 100] (216) | 83 (12) | 97 (204) |
+| template, 50 | - | - | - | - | - | - |
+| template, 200 | - | - | - | - | - | - |
+| unrelated, 20 | 86 [81, 91] (180) | 92 [88, 96] (180) | 90 [86, 94] (180) | 89 [85, 93] (180) |  |  |
+| entity, 20 | - | - | - | - |  |  |
+
+### Four draws of the made-up records (unshared names, 16 records)
+
+| records | order | seed 7 | seed 1 | seed 2 | seed 3 | range |
+| --- | --- | --- | --- | --- | --- | --- |
+| template, 20 | as stored | 86 [80, 91] | 83 [78, 88] | 83 [78, 88] | 87 [82, 91] | 83 to 87 |
+| template, 20 | target last | 99 [97, 100] | 99 [98, 100] | 98 [95, 100] | 99 [97, 100] | 98 to 99 |
+| template, 50 | as stored | - | - | - | - | - |
+| template, 50 | target last | - | - | - | - | - |
+
+### The 16 contexts the method sweep did not see (template, 20 records)
+
+The short list was picked on contexts 0 to 7 and then reported on all 24. Here are the other 16 alone.
+
+| method | contexts 0-7 | contexts 8-23 | Wilson | questions |
+| --- | --- | --- | --- | --- |
+| `text` | 92 [86, 97] | 93 [88, 97] | 93 [88, 96] | 144 |
+| `seg` | 6 [1, 10] | 9 [6, 12] | 9 [5, 15] | 144 |
+| `target_last` | 42 [28, 54] | 47 [37, 56] | 47 [39, 55] | 144 |
+| `nb_prev_4` | 83 [76, 92] | 85 [81, 89] | 85 [78, 90] | 144 |
+| `nb_dummy_16` | 78 [68, 86] | 83 [77, 90] | 83 [76, 89] | 144 |
+| `nb_dummy_16+target_last` | 94 [89, 99] | 97 [94, 99] | 97 [93, 99] | 144 |
+| `reread_lex_1` | 97 [94, 100] | 95 [92, 98] | 95 [90, 98] | 144 |
+| `nb_fresh_16` | 79 [68, 86] | 89 [82, 94] | 89 [83, 93] | 144 |
+| `nb_fresh_16+target_last` | 99 [96, 100] | 99 [97, 100] | 99 [95, 100] | 144 |
+| `only_lex_1_text` | 100 [100, 100] | 100 [100, 100] | 100 [97, 100] | 144 |
+
+### Harder cell: shared first names, reworded question (20 records, lookups)
+
+| method | questions | first number | Wilson | exact |
+| --- | --- | --- | --- | --- |
+| `text` | 216 | 77 [72, 82] | 77 [71, 82] | 77 [72, 82] |
+| `seg` | 216 | 3 [1, 5] | 3 [1, 6] | 0 [0, 0] |
+| `lex_last` | 216 | 12 [7, 16] | 12 [8, 17] | 0 [0, 0] |
+| `only_lex_1_text` | 216 | 95 [92, 98] | 95 [91, 97] | 4 [1, 7] |
+| `only_target_text` | 216 | 95 [92, 98] | 95 [91, 97] | 4 [1, 7] |
+| `nb_fresh_16+lex_last` | 216 | 80 [75, 85] | 80 [74, 84] | 80 [75, 85] |
+| `nb_fresh_16` | 216 | 56 [50, 63] | 56 [50, 63] | 56 [50, 63] |
+| `nb_fresh_16+target_last` | 216 | 91 [88, 95] | 91 [87, 94] | 91 [88, 95] |
+
+### What the lexical ranker does
+
+Share of lookups where the target record has the single highest word-overlap score, and where exactly one other record scores as high or higher.
+
+| records | questions | target ranked first alone | one record ties or beats it |
+| --- | --- | --- | --- |
+| template, 20 | 216 | 100 | 0 |
+| unrelated, 20 | 180 | 100 | 0 |
+| hard, 20 | 216 | 100 | 0 |
+
+### Made-up values in answers, counted widely
+
+Any number or word anywhere in an answer that is the value of a made-up record the segments were encoded after, and is not the value of a real record in that context (values shorter than three characters are skipped because they collide by chance): 0 of 4788 answers, over all `nb_dummy_*` and `nb_fresh_*` methods, right and wrong answers alike. Answers per cell: template, 20: 3240, unrelated, 20: 900, hard, 20: 648.
 
