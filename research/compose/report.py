@@ -239,6 +239,25 @@ def part2(model):
                 diff(a, got["text"]) if m != "text" and "text" in got else "")
                for m, a in got.items()]
         table(("method", "questions", "accuracy", "vs seg", "vs text"), tab)
+    p("### Where the target sits, for segments encoded after 16 made-up records (`nb_dummy_16`)")
+    p()
+    tab = []
+    for c in ("A", "D", "E"):
+        line = [CELL_NAMES[c].split(", ")[1]]
+        for bk in ("start", "middle", "end"):
+            d = {}
+            for x in rows:
+                if x["cell"] == c and x["method"] == "nb_dummy_16":
+                    d.setdefault(x["ctx"], []).extend(o for o, b in zip(x["ok"], x["bucket"]) if b == bk)
+            line.append(cell(list(d.values())) if d else "-")
+        for j in (2, 4, 8):
+            a = by(rows, cell=c, method=f"nb_dummy_16+target_at_{j}")
+            line.append(cell(list(a.values())) if a else "-")
+        a = by(rows, cell=c, method="nb_dummy_16+target_last")
+        line.append(cell(list(a.values())) if a else "-")
+        tab.append(line)
+    table(("", "first third", "middle third", "last third", "moved to 2nd from the end",
+           "4th from the end", "8th from the end", "the end"), tab)
     names = []
     for x in rows:
         if x["cell"] == "C" and x["method"] not in names:
