@@ -27,13 +27,14 @@ func printJSON(w io.Writer, v any) error {
 }
 
 // printError writes a failure to stderr. A refused-records error lists the
-// records, because the message alone does not say which they are.
-func printError(w io.Writer, name string, err error) {
-	fmt.Fprintf(w, "engram %s: %v\n", name, err)
+// records, because the message alone does not say which they are. IDs and
+// reasons go through show, which quotes anything with a control character.
+func printError(w io.Writer, name, msg string, err error) {
+	fmt.Fprintf(w, "engram %s: %s\n", name, msg)
 	var ae *apiError
 	if errors.As(err, &ae) {
 		for _, s := range ae.Body.Skipped {
-			fmt.Fprintf(w, "  refused: %s (seq %d): %s\n", show(s.ID), s.Seq, s.Reason)
+			fmt.Fprintf(w, "  refused: %s (seq %d): %s\n", show(s.ID), s.Seq, show(s.Reason))
 		}
 	}
 }
@@ -171,7 +172,8 @@ func cmdGet(e *env, args []string) error {
 	if f.json {
 		return printJSON(e.stdout, out)
 	}
-	fmt.Fprintf(e.stdout, "%s (seq %d)\n%s\n", show(out.ID), out.Seq, out.Text)
+	fmt.Fprintf(e.stdout, "%s (seq %d)\n", show(out.ID), out.Seq)
+	e.printText(out.Text)
 	return nil
 }
 
@@ -240,13 +242,13 @@ func cmdAsk(e *env, args []string) error {
 	if f.json {
 		return printJSON(e.stdout, out)
 	}
-	fmt.Fprintln(e.stdout, out.Text)
+	e.printText(out.Text)
 	// The warning goes to stdout, right under the answer, so it is seen
 	// wherever the answer is.
 	if n := len(out.Skipped); n > 0 {
 		fmt.Fprintf(e.stdout, "WARNING: this answer did not use %d live record(s) that the runtime refused:\n", n)
 		for _, s := range out.Skipped {
-			fmt.Fprintf(e.stdout, "  %s (seq %d): %s\n", show(s.ID), s.Seq, s.Reason)
+			fmt.Fprintf(e.stdout, "  %s (seq %d): %s\n", show(s.ID), s.Seq, show(s.Reason))
 		}
 	}
 	shown := make([]string, len(out.Records))

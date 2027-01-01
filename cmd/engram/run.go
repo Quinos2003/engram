@@ -54,6 +54,22 @@ type env struct {
 	cfg    config.Config
 	// environ is the raw environment, for the unknown-variable warning.
 	environ []string
+	// tty is true when stdout is a terminal. Record text and model output
+	// are then escaped; see termSafe.
+	tty bool
+}
+
+// printText prints record text or model output on its own line, escaped if
+// stdout is a terminal and exact otherwise.
+func (e *env) printText(s string) {
+	fmt.Fprintln(e.stdout, e.safe(s))
+}
+
+func (e *env) safe(s string) string {
+	if e.tty {
+		return termSafe(s)
+	}
+	return s
 }
 
 type command struct {
@@ -100,7 +116,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		fmt.Fprintf(stderr, "engram: %v\n", err)
 		return exitUsage
 	}
-	e := &env{ctx: ctx, stdin: stdin, stdout: stdout, stderr: stderr, cfg: cfg, environ: environ}
+	e := &env{ctx: ctx, stdin: stdin, stdout: stdout, stderr: stderr, cfg: cfg, environ: environ, tty: isTerminal(stdout)}
 	err = cmd.run(e, args[1:])
 	var ue *usageError
 	switch {
@@ -112,7 +128,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		fmt.Fprintf(stderr, "engram %s: %s\n", name, ue.msg)
 		return exitUsage
 	}
-	printError(stderr, name, err)
+	msg := err.Error()
+	if isTerminal(stderr) {
+		// A server message can quote a record id or a refusal reason.
+		msg = termSafe(msg)
+	}
+	printError(stderr, name, msg, err)
 	return exitError
 }
 
