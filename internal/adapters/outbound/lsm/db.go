@@ -576,3 +576,12 @@ func (db *DB) LastSeq(ctx context.Context) (domain.Seq, error) {
 	}
 	return domain.Seq(db.lastSeq), nil
 }
+
+// Tables returns how many tables the store holds right now. A flush adds
+// one and a merge replaces several with one, so the number moves while the
+// store is written to.
+func (db *DB) Tables() int {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return len(db.tables)
+}
