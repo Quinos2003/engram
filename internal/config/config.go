@@ -49,9 +49,10 @@ type Config struct {
 	APIToken Secret
 	// MaxBodyBytes bounds a request body, and so the text of one record.
 	MaxBodyBytes int64
-	// RequestTimeout bounds every route but ask.
+	// RequestTimeout bounds every route but ask, stats and verify.
 	RequestTimeout time.Duration
-	// AskTimeout bounds one ask, including any segments it has to build.
+	// AskTimeout bounds one ask, including any segments it has to build,
+	// and stats and verify, which read the whole store.
 	AskTimeout time.Duration
 	// ShutdownTimeout is how long serve waits for requests in flight.
 	ShutdownTimeout time.Duration

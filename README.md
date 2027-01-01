@@ -840,6 +840,24 @@ themselves, which only works while the server is stopped; `--server` asks
 the running server instead. Put `--` before an ID or a text that starts
 with `-`.
 
+The client sends its token over plain HTTP to whatever `--addr` (or
+`ENGRAM_ADDR`) names. With a loopback address the token stays on the
+machine. With any other address it crosses the network in clear text and
+whoever answers there receives it, so do not point the client at a host you
+do not control.
+
+Offline `stats` and `verify` are not strictly read-only. They open the
+store the way the server does, and opening can change files: temporary
+files and files the manifest does not name are removed, a torn or all-zero
+write-ahead log tail is cut off, and with `ENGRAM_LSM_RECOVER_TORN_TAIL=1`
+a damaged tail is cut off and saved. A background merge can also start.
+None of this removes a record that was readable before.
+
+When stdout is a terminal, `get` and `ask` print record text and model
+output with control characters shown as escapes such as `\x1b` (newline and
+tab are kept), so stored text cannot drive the terminal. Piped output and
+`--json` are exact.
+
 A record ID is any string of 1 to 1024 bytes of UTF-8. It is never used as
 a file name, so `../../etc/passwd` is an ordinary ID.
 
@@ -880,8 +898,9 @@ curl -sS -X PUT http://127.0.0.1:8766/v1/records/asha \
 | 422 | `records_refused` | the runtime refused records the ask could not do without; `error.skipped` lists each ID, sequence and reason |
 | 500 | `codec_range` | a segment does not fit the f16 codec; see "Changing the codec" |
 | 500 | `corrupt`, `internal` | stored data failed a check; anything else |
+| 502 | `runtime_auth`, `runtime_forbidden` | the sidecar refused engram's token (its 401); the sidecar refused the request's address (its 403), so `ENGRAM_SIDECAR_URL` must be a loopback name it accepts |
 | 503 | `runtime_unavailable`, `too_many_tables` | the sidecar is not running; the record log refuses writes because merges keep failing |
-| 504 | `timeout` | over `ENGRAM_REQUEST_TIMEOUT` or `ENGRAM_ASK_TIMEOUT` |
+| 504 | `timeout` | over `ENGRAM_REQUEST_TIMEOUT`, or `ENGRAM_ASK_TIMEOUT` for ask, stats and verify |
 
 #### Who can call it
 
@@ -919,8 +938,8 @@ All from the environment. Durations take a unit (`30s`, `5m`); sizes take
 | `ENGRAM_SIDECAR_TOKEN`, `ENGRAM_SIDECAR_TOKEN_FILE` | none; required by `serve` | the sidecar's token, or a file that holds it |
 | `ENGRAM_SIDECAR_URL` | `http://127.0.0.1:8765` | the sidecar |
 | `ENGRAM_MAX_BODY_BYTES` | `1M` | largest request body |
-| `ENGRAM_REQUEST_TIMEOUT` | `30s` | limit for every route but ask and verify |
-| `ENGRAM_ASK_TIMEOUT` | `10m` | limit for one ask, including segments it has to build |
+| `ENGRAM_REQUEST_TIMEOUT` | `30s` | limit for every route but ask, stats and verify |
+| `ENGRAM_ASK_TIMEOUT` | `10m` | limit for one ask, including segments it has to build; also for stats and verify, which read the whole store |
 | `ENGRAM_SHUTDOWN_TIMEOUT` | `15s` | how long `serve` waits for requests in flight when stopped |
 | `ENGRAM_SIDECAR_SHORT_TIMEOUT` | `10s` | sidecar fingerprint, missing, health |
 | `ENGRAM_SIDECAR_SEGMENT_TIMEOUT` | `2m` | sidecar encode or load of one segment |
@@ -985,6 +1004,10 @@ working.
   `ENGRAM_LSM_STRICT_ZERO_TAIL=1` to refuse to start instead.
 - **The sidecar is down.** Records can still be written, read and listed.
   Asks answer `runtime_unavailable`, and health says `degraded`.
+- **The sidecar refuses engram.** If it answers 401 the token is wrong; if
+  it answers 403 it did not accept the address in `ENGRAM_SIDECAR_URL`.
+  `serve` exits at start-up with a message that says which, since neither
+  fixes itself.
 - **The sidecar restarted.** It holds segments in memory only. The next ask
   loads them from `data/segments` instead of building them.
 
