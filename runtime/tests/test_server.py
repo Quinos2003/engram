@@ -499,7 +499,7 @@ def test_bad_requests_are_answered_while_the_model_is_busy(server, keys):
 def test_server_needs_a_token_unless_told_otherwise(engine):
     with pytest.raises(ValueError, match="token is required"):
         Server(engine, port=0)
-    with pytest.raises(ValueError, match="at least 16 bytes"):
+    with pytest.raises(ValueError, match="at least 32 bytes"):
         Server(engine, port=0, token="short")
     srv = Server(engine, port=0, insecure=True)
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
