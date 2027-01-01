@@ -195,6 +195,16 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
     def _route(self, routes) -> None:
+        """Answer one request. Nothing leaves this method: a reply that
+        cannot be written, because the client has gone, closes the
+        connection. That includes the error replies written by _dispatch's
+        own handlers, which its try cannot cover."""
+        try:
+            self._dispatch(routes)
+        except OSError:  # broken pipe, reset, timeout
+            self.close_connection = True
+
+    def _dispatch(self, routes) -> None:
         self._body_read = False
         try:
             self._guard()
