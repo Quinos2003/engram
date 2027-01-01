@@ -278,9 +278,11 @@ def part2(model):
     for x in rows:
         if x["method"].startswith(("nb_dummy_", "pfx_dummy")) and x["type"] == "lookup":
             vals = set()
-            for kind in ("template", "entity", "unrelated"):
-                vals |= {r["value"] for r in data.records(DUMMY_SEED, kind, "dummy", 32)
-                         if len(r["value"]) >= 3}
+            for kind, most in (("template", 32), ("entity", 24), ("unrelated", 27)):
+                for count in (2, 4, 8, 16, 32):
+                    if count <= most:
+                        vals |= {r["value"] for r in data.records(DUMMY_SEED, kind, "dummy", count)
+                                 if len(r["value"]) >= 3}
             for o, ok in zip(x["out"], x["ok"]):
                 nums = data.numbers(o)
                 tot += 1
