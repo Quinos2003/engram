@@ -35,21 +35,36 @@ resampling contexts.
    The case left open for segments is a question that
    needs many records at once; these models cannot answer that from text
    either (counting is 20%), so it is unmeasured. The ranker is perfect on
-   this data (finding 6).
-3. **The text path is not the limit up to 50 records by the lenient
+   this data (finding 7); finding 3 is what happens when it is
+   not.
+3. **When the ranker is wrong, retrieve-and-read holds exactly as long as
+   the target is among the records read, so it should read more than one.**
+   With the target forced to rank 2 or 3, the top match alone scores 0% by
+   construction and the top 3 as text score 100% at 20, 50 and 200 records.
+   With a ranker that puts the target at a random rank from 2 to 5 on 30%
+   of questions, top 1 is 62 to 75%, top 3 is 81 to 91% and top 5 is 99 to
+   100%. Made-up-prefix segments with the ranker's top 3 composed last do
+   not depend on the target being in the top k, but they fall with size:
+   under the forced ranks 93 to 94% at 20 records, 84 to 88% at 50, 56 to
+   58% at 200. Top 3 as text is ahead of segments at 50 and 200 records
+   under every ranker tested. At 20 records under the 30% ranker segments
+   (94 to 98%) are ahead of top 3 as text (81%) and behind top 5 (100%) and
+   full text (100%). On the 0.5B model reading more records is not free:
+   in the harder cell top 1 is 95%, top 3 72%, top 5 63%.
+4. **The text path is not the limit up to 50 records by the lenient
    scoring (99%), and is by the strict one.** Counting an answer only when
    it is the value and nothing else, text is 98% at 20 records, 72% at 50,
    67% at 100 and 45% at 200; every answer lost that way is the value
    followed by " rupees". By the lenient scoring it is 94% at 100 and 88%
    at 200. Counting fails on both paths (20%); comparing two records is 76%
    (chance 50%).
-4. **The cause is the one suspected, and it can be seen.** A plain prompt
+5. **The cause is the one suspected, and it can be seen.** A plain prompt
    with attention between records switched off fails the same way (0%).
    With plain segments the last question token never finds the target
    record: the target is the most attended record 6% of the time in every
    layer, which is chance for 20 records. In the text path it is 68% in the
    top quarter of layers.
-5. **Encoding each record after made-up records of the same shape recovers
+6. **Encoding each record after made-up records of the same shape recovers
    most of the gap at 20 records, but not on every kind of record.** After
    16 fixed made-up records, left out of the context at read time, 20
    template records go from 5% to 94% (four draws of the made-up records:
@@ -59,7 +74,7 @@ resampling contexts.
    list more than it needs the content of its neighbours; it does not show
    that. On "entity" records (one person, many attributes) the same fix
    reaches only 63 to 67%.
-6. **That fix fades with the number of records unless the wanted record is
+7. **That fix fades with the number of records unless the wanted record is
    composed last, which needs a perfect ranker.** As stored: 94% at 20
    records, 67% at 50, 29% at 200. With the target last (perfect ranker):
    97%, 98%, 74%, against text at 100%, 99%, 88%. By exact match at 50 and
@@ -69,9 +84,9 @@ resampling contexts.
    last" gives the same numbers as "target last" in every template cell, so
    it only shows that the lexical ranker is perfect on this data. On entity
    records putting the target last makes it worse: 46%, from 63%.
-7. **No segment method closes the gap to text at 200 records**: 74% against
+8. **No segment method closes the gap to text at 200 records**: 74% against
    88%, on 8 contexts, 72 questions and one draw of the made-up records.
-8. **Recomputing part of the context at read time does not pay.** Token
+9. **Recomputing part of the context at read time does not pay.** Token
    subsets do nothing up to 40% of tokens, whichever way they are chosen.
    Layer splits work only when about 85% of the layers are recomputed.
    Bridges, separators, repeating the question and scaling keys do nothing.
@@ -340,6 +355,64 @@ namesake right before the target. The order of the runners-up matters, not
 only the place of the best match. On 0.5B the same cell gives text 77,
 best match alone 95, made-up 56, target last 91.
 
+### A ranker that is wrong
+
+Lookups, 1.5B. "Top k as text" is retrieve-and-read with the ranker's top k
+records and no segments. "Segments" are the made-up-prefix segments
+(unshared names) in store order with the ranker's top 1 or top 3 moved to
+the end, best last. Forced ranks put the next-best lexical matches above
+the target (in the hard cell the namesake comes first; in the template
+cells all other records tie, and the nearest in store order is taken). The
+noisy ranker puts the target at a random rank from 2 to 5 with the given
+probability. Full text does not use the ranker. 216 questions per cell at
+20 records, 108 at 50, 72 at 200; Wilson intervals are in
+`results/summary.md` (about +/-4 points at 216 questions, +/-10 at 72).
+
+| records | ranker | top 1 as text | top 3 as text | top 5 as text | segments, top 1 last | segments, top 3 last | full text |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| template, 20 | right | 100 | 100 | 100 | 97 | 98 | 100 |
+| template, 20 | target at rank 2 | 0 | 100 | 100 | 93 | 94 | 100 |
+| template, 20 | target at rank 3 | 0 | 100 | 100 | 93 | 93 | 100 |
+| template, 20 | wrong 10% | 89 | 96 | 100 | 98 | 97 | 100 |
+| template, 20 | wrong 30% | 62 | 81 | 100 | 94 | 98 | 100 |
+| hard, 20 | right | 100 | 100 | 100 | 95 | 87 | 99 |
+| hard, 20 | target at rank 2 | 0 | 100 | 100 | 91 | 88 | 99 |
+| hard, 20 | target at rank 3 | 0 | 100 | 100 | 91 | 93 | 99 |
+| hard, 20 | wrong 10% | 87 | 93 | 100 | 93 | 86 | 99 |
+| hard, 20 | wrong 30% | 66 | 82 | 100 | 94 | 87 | 99 |
+| template, 50 | right | 100 | 100 | 99 | 98 | 94 | 99 |
+| template, 50 | target at rank 2 | 0 | 100 | 99 | 65 | 88 | 99 |
+| template, 50 | target at rank 3 | 0 | 100 | 99 | 65 | 84 | 99 |
+| template, 50 | wrong 10% | 94 | 97 | 99 | 96 | 94 | 99 |
+| template, 50 | wrong 30% | 75 | 91 | 99 | 90 | 89 | 99 |
+| template, 200 | right | 100 | 100 | 100 | 74 | 74 | 88 |
+| template, 200 | target at rank 2 | 0 | 100 | 100 | 29 | 58 | 88 |
+| template, 200 | target at rank 3 | 0 | 100 | 100 | 29 | 56 | 88 |
+| template, 200 | wrong 10% | 86 | 92 | 100 | 68 | 72 | 88 |
+| template, 200 | wrong 30% | 71 | 83 | 100 | 61 | 62 | 88 |
+
+What this says:
+
+- Retrieve-and-read is as good as the ranker's recall at k. The noisy
+  ranker here never puts the target below rank 5, so top 5 is 99 to 100%
+  by construction; a ranker that loses the target altogether would take
+  top-k text to 0 on those questions, and this was not run.
+- Segments keep every record in context, so they do not go to zero when
+  the ranker is wrong, but what they keep is worth less as the set grows:
+  with the target one place from the end they lose 4 points at 20 records,
+  33 at 50 and 45 at 200. Moving the top 3 to the end instead of the top 1
+  recovers most of that at 50 (84 to 88) and part at 200 (56 to 58).
+- Top 3 as text is ahead of both segment orders at 50 and 200 records under
+  every ranker. At 20 records under the 30% ranker the segments are ahead
+  of top 3 as text by 13 to 17 points, and 2 to 6 behind top 5 and full
+  text.
+- 0.5B, 20 records (template / hard): top 1 as text 100 / 95 with the
+  ranker right; top 3 100 / 72; top 5 97 / 63; segments with top 1 last
+  99 / 91; full text 93 / 77. With the target at rank 2: top 3 100 / 72,
+  segments 84 / 54. On the hard cell the small model confuses namesakes
+  once both are in front of it, as text or as segments, so reading more
+  records costs accuracy there.
+
 ### What each one costs
 
 - **Retrieve and read.** One forward over k records and the question:
@@ -446,33 +519,50 @@ column is the first version of the prefix.
 
 ## Recommendation
 
-The evidence no longer supports composed segments as the default read
-path for the questions measured here.
+The evidence does not support composed segments as the default read path
+for the questions measured here.
 
 Default:
 
-- **Retrieve and read.** Rank the records against the question and give
-  the model the text of the top few, with no segments. 100% on lookups at
-  20, 50 and 200 records and 97 to 99% on two-record comparisons, ahead of
-  the full text path (88% and 71% at the larger sizes) and of every
-  segment method, for about 0.2 s to the first token and no KV storage.
-  It is only as good as the ranker, and the ranker here is perfect; that
-  is the thing to measure next on real records.
+- **Retrieve and read, with the top 3 to 5 records, not the top 1.** Rank
+  the records against the question and give the model their text, with no
+  segments. With a perfect ranker: 100% on lookups at 20, 50 and 200
+  records and 97 to 99% on two-record comparisons, ahead of the full text
+  path (88% and 71% at the larger sizes) and of every segment method, for
+  about 0.2 s to the first token excluding ranking, and no KV storage. Its
+  limits, which go with it:
+  - It is exactly as good as the ranker's recall at k. Top 1 scores 0%
+    when the target is at rank 2; top 3 scores 100% then, and 81 to 91%
+    when the target is at a random rank from 2 to 5 on 30% of questions;
+    top 5 scores 99 to 100% there. A ranker that drops the target from the
+    top k loses the question, and how often a real ranker does that on
+    real records is the next thing to measure.
+  - Ranking cost is not measured.
+  - On absent records it says "unknown" 95% of the time (137 of 144),
+    against 99% for full text and 97% for made-up-prefix segments.
+  - On the 0.5B model more records are not free: 95% with the top 1, 72%
+    with the top 3 in the harder cell.
 - **Never compose plain segments** for records that share a shape. 5% at
   20 records, and it says "unknown" about records it holds.
 - **Full text** when a question needs the whole set and the set is small
-  enough to afford.
+  enough to afford; up to 50 records nothing is more accurate under a
+  ranker that cannot be trusted.
 
-Option, for questions that need many records in context at once:
+Option:
 
 - Segments encoded after about 16 made-up records of the collection's
   shape, with names that cannot collide with real subjects, composed with
-  the best matches last. 97% at 20 records, 98% at 50, 74% at 200 on
-  lookups with a perfect ranker (65% and 15% by exact match at 50 and
-  200), 63% or less on entity-style records. This study has no question
-  type where it beats retrieve-and-read, because the models cannot do
-  many-record questions from text either. It should stay an experiment
-  until such a case is shown.
+  the ranker's top 3 last. Their one measured advantage is at small sets
+  with an unreliable ranker: at 20 records they hold 93 to 98% whatever
+  the ranker does, at the first-token time of segments (about 0.15 s
+  against 0.6 s for full text), where top 3 as text drops to 81%. Top 5 as
+  text and full text are still ahead there. At 50 and 200 records they are
+  behind top 3 as text under every ranker tested (84 to 94% and 56 to 74%
+  against 91 to 100% and 83 to 100%), and on entity-style records they
+  reach 63% or less. No question type here has them ahead of
+  retrieve-and-read except absent records, by 3 questions of 144. They
+  should stay an experiment until a many-record question is shown where
+  they win; these models cannot do such questions from text either.
 - Real neighbours at write time only for append-only data.
 
 Not worth building: token-level recompute, layer splits, bridges,
@@ -487,8 +577,9 @@ segments.
 - The ranker is lexical and ranks the target first alone on every lookup
   of every cell, the harder one included. Retrieve-and-read, ordering and
   append-text results are all upper bounds in the ranker. Nothing here
-  says how any of them degrade with a ranker that is sometimes wrong,
-  beyond the "second from the end" figures.
+  says how a real ranker behaves. The wrong rankers tested are injected
+  faults that keep the target within the top 5; a ranker that loses the
+  target entirely was not run.
 - One draw of the made-up records for the 200-record and entity results.
 - The sweep of all methods is 72 questions on 8 contexts; its intervals
   are about +/-10 points and the bootstrap over 8 contexts is approximate.
@@ -504,8 +595,8 @@ segments.
 - The full method sweep ran on 8 contexts; only the short list ran on all
   24.
 - 200-record fixes: 8 contexts, 72 questions. 50-record: 12 contexts.
-- 0.5B: half the Part 1 contexts, Part 2 on three cells, no Part 3, no
-  timing.
+- 0.5B: half the Part 1 contexts, Part 2 on three cells (the wrong
+  rankers on two), no Part 3, no timing.
 - Part 3: 40 cases per cell; the text path and the layer split only in the
   scenarios where they differ from a plain lookup; the corrected prefix
   was not rerun there.
