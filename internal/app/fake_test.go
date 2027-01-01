@@ -135,10 +135,3 @@ func (f *fakeRuntime) counts() (encodes, loads int) {
 	defer f.mu.Unlock()
 	return f.encodes, f.loads
 }
-
-// forget drops every held segment, as an eviction would.
-func (f *fakeRuntime) forget() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.held = map[domain.SegmentKey]string{}
-}

@@ -299,7 +299,7 @@ func TestHalfRangeIsReportedNotWorkedAround(t *testing.T) {
 		t.Fatalf("classified as %+v %v", p, ok)
 	}
 	for _, want := range []string{"f16", "ENGRAM_CODEC=f32", "ENGRAM_CODEC=q8", "was not stored", "did not fall back",
-		"may still hold the segment in memory", "evicted or the sidecar restarts", `mode "text"`} {
+		"told to drop it", "fails the same way every time", `mode "text"`} {
 		if !strings.Contains(p.Message, want) {
 			t.Errorf("message lacks %q: %s", want, p.Message)
 		}
@@ -307,11 +307,11 @@ func TestHalfRangeIsReportedNotWorkedAround(t *testing.T) {
 	if st, err := a.Stats(ctx); err != nil || st.SegmentBytes != 0 {
 		t.Fatalf("something was stored: %+v %v", st, err)
 	}
-	// The runtime kept the segment it built even though storing it failed,
-	// so an ask right after this one would find it held and succeed. Drop
-	// it, as an eviction or a sidecar restart would, to see the error again.
-	rt.forget()
-	// Over HTTP the caller gets the same message.
+	if strings.Contains(p.Message, "may still hold") {
+		t.Errorf("message still says the sidecar may hold the segment: %s", p.Message)
+	}
+	// The runtime was told to drop the segment it built, so the next ask
+	// does not find it held: over HTTP the caller gets the same message.
 	r := do(t, a, "POST", "/v1/ask", `{"query":"q"}`, apiToken)
 	if r.status != 500 || !strings.Contains(r.body, "codec_range") || !strings.Contains(r.body, "ENGRAM_CODEC=f32") {
 		t.Fatalf("%d %s", r.status, r.body)
