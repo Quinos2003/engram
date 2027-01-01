@@ -727,6 +727,47 @@ def test_generation_stops_when_the_client_goes_away(server):
     assert not server.model_lock.locked()
 
 
+def test_encode_keeps_nothing_for_a_caller_that_went_away(server, monkeypatch):
+    """A caller that gives up mid-encode never gets the segment, so it cannot
+    store it. The sidecar must not keep it either."""
+    k = key(server, "abandoned")
+    running, finish, done = threading.Event(), threading.Event(), threading.Event()
+    real = server.engine.encode_ids
+
+    def slow(ids):
+        running.set()
+        assert finish.wait(60)
+        try:
+            return real(ids)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(server.engine, "encode_ids", slow)
+    body = json.dumps({"key": k, "text": RECORDS[2]}).encode()
+    sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
+    try:
+        sock.sendall(
+            b"POST /v1/encode HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "
+            + TOKEN.encode() + b"\r\nContent-Type: application/json\r\n"
+            + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        assert running.wait(30), "encode never started"
+    finally:
+        sock.close()
+    finish.set()
+    assert done.wait(120)
+    deadline = time.monotonic() + 30
+    while server.model_lock.locked() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    for _ in range(20):  # the handler has nothing left to do but return
+        assert missing(server, [k]) == [0]
+        time.sleep(0.02)
+    monkeypatch.undo()
+    # the same request from a caller that waits is kept
+    assert encode(server, k, RECORDS[2])[0] == 200
+    assert missing(server, [k]) == []
+    assert drop(server, [k]) == (200, {"dropped": 1})
+
+
 def raw(server, request: bytes) -> bytes:
     """Send bytes on one connection and read until the server closes it."""
     sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=30)
