@@ -17,8 +17,19 @@ $(VENV): runtime/pyproject.toml
 	cd runtime && GIT_CONFIG_GLOBAL=/dev/null uv pip install -r pyproject.toml --extra dev
 	touch $(VENV)
 runtime-venv: $(VENV)
+# The sidecar needs a bearer token. If ENGRAM_SIDECAR_TOKEN is not set, it
+# is read from .tokens/sidecar, which is made once if missing (ignored by
+# git, mode 600, 64 hex characters). `make serve` reads the same file. The
+# token is never printed.
+SIDECAR_TOKEN_FILE := .tokens/sidecar
+$(SIDECAR_TOKEN_FILE): | $(VENV)
+	@mkdir -p -m 700 .tokens
+	@(umask 077 && runtime/.venv/bin/python -c "import secrets; print(secrets.token_hex(32))" > $@)
+	@echo "made $@"
 runtime: $(VENV)
-	cd runtime && HF_HUB_OFFLINE=1 .venv/bin/python -m engram_runtime
+	@[ -n "$$ENGRAM_SIDECAR_TOKEN" ] || $(MAKE) --no-print-directory $(SIDECAR_TOKEN_FILE)
+	@cd runtime && ENGRAM_SIDECAR_TOKEN="$${ENGRAM_SIDECAR_TOKEN:-$$(cat ../$(SIDECAR_TOKEN_FILE))}" \
+		HF_HUB_OFFLINE=1 .venv/bin/python -m engram_runtime
 runtime-test: $(VENV)
 	cd runtime && .venv/bin/python -m pytest -q
 runtime-bench: $(VENV)

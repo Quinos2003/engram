@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Quinos2003/engram/internal/core/domain"
 	"github.com/Quinos2003/engram/internal/core/ports"
@@ -58,9 +59,11 @@ type Client struct {
 	maxSegmentTokens int
 	maxRequestBytes  int64
 	dtype            byte
+	token            string
 
-	mu sync.Mutex
-	fp *domain.Fingerprint
+	mu     sync.Mutex
+	fp     *domain.Fingerprint
+	prefix int // prefix length in tokens for fp: every segment's base position
 }
 
 var _ ports.Runtime = (*Client)(nil)
@@ -68,8 +71,13 @@ var _ ports.Runtime = (*Client)(nil)
 type Option func(*Client)
 
 // WithHTTPClient replaces the HTTP client. Timeouts still come from the
-// per-call contexts.
+// per-call contexts, and redirects are refused whatever the client says.
 func WithHTTPClient(hc *http.Client) Option { return func(c *Client) { c.hc = hc } }
+
+// WithToken sets the bearer token the sidecar requires
+// (ENGRAM_SIDECAR_TOKEN on its side). It is sent on every request and never
+// appears in an error.
+func WithToken(token string) Option { return func(c *Client) { c.token = token } }
 
 // WithTimeouts sets the limit for the short calls (fingerprint, missing,
 // health), for the calls that move one segment (encode, load) and for
@@ -121,6 +129,14 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 	for _, o := range opts {
 		o(c)
 	}
+	if strings.ContainsAny(c.token, "\r\n") {
+		return nil, errors.New("sidecar: token holds a line break")
+	}
+	// The sidecar never redirects. Following one would send the token and
+	// the segments somewhere else.
+	hc := *c.hc
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c.hc = &hc
 	return c, nil
 }
 
@@ -159,19 +175,23 @@ func (c *Client) Fingerprint(ctx context.Context) (domain.Fingerprint, error) {
 		Model     string `json:"model"`
 		Revision  string `json:"revision"`
 		Tokenizer string `json:"tokenizer"`
-		Prefix    string `json:"prefix"`
+		PrefixSum string `json:"prefix"`
 		DType     string `json:"dtype"`
 		Positions string `json:"positions"`
 		Layers    int    `json:"layers"`
 		KVHeads   int    `json:"kv_heads"`
 		HeadDim   int    `json:"head_dim"`
 		Key       string `json:"key"`
+		Prefix    *int   `json:"prefix_tokens"`
 	}
 	if err := json.Unmarshal(body, &w); err != nil {
 		return domain.Fingerprint{}, fmt.Errorf("sidecar: fingerprint: bad reply: %w", err)
 	}
+	if w.Prefix == nil || *w.Prefix <= 0 {
+		return domain.Fingerprint{}, errors.New("sidecar: fingerprint: reply has no prefix length")
+	}
 	fp := domain.Fingerprint{Model: w.Model, Revision: w.Revision, Tokenizer: w.Tokenizer,
-		Prefix: w.Prefix, DType: w.DType, Positions: w.Positions,
+		Prefix: w.PrefixSum, DType: w.DType, Positions: w.Positions,
 		Layers: w.Layers, KVHeads: w.KVHeads, HeadDim: w.HeadDim}
 	if err := fp.Validate(); err != nil {
 		return domain.Fingerprint{}, fmt.Errorf("sidecar: fingerprint: %w", err)
@@ -185,21 +205,34 @@ func (c *Client) Fingerprint(ctx context.Context) (domain.Fingerprint, error) {
 		return domain.Fingerprint{}, fmt.Errorf("sidecar: fingerprint: sidecar key %q is not the core's key %q for the same fields", w.Key, fp.Key())
 	}
 	c.mu.Lock()
-	c.fp = &fp
+	c.fp, c.prefix = &fp, *w.Prefix
 	c.mu.Unlock()
 	return fp, nil
 }
 
-// lastFingerprint is the last fingerprint seen. Encode uses it to bound and
-// check the reply without a second round trip per record.
-func (c *Client) lastFingerprint(ctx context.Context) (domain.Fingerprint, error) {
+// lastFingerprint is the last fingerprint seen and its prefix length. Encode
+// and Load use it to check a segment without a second round trip per record.
+func (c *Client) lastFingerprint(ctx context.Context) (domain.Fingerprint, int, error) {
 	c.mu.Lock()
-	cached := c.fp
+	cached, prefix := c.fp, c.prefix
 	c.mu.Unlock()
 	if cached != nil {
-		return *cached, nil
+		return *cached, prefix, nil
 	}
-	return c.Fingerprint(ctx)
+	return c.refresh(ctx)
+}
+
+func (c *Client) refresh(ctx context.Context) (domain.Fingerprint, int, error) {
+	if _, err := c.Fingerprint(ctx); err != nil {
+		return domain.Fingerprint{}, 0, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return *c.fp, c.prefix, nil
+}
+
+func invalidText() *domain.RejectedError {
+	return &domain.RejectedError{Items: []domain.Rejection{{Index: -1, Reason: "invalid_text"}}}
 }
 
 // Encode builds the segment for one record's text. The sidecar keeps it
@@ -208,7 +241,11 @@ func (c *Client) Encode(ctx context.Context, key domain.SegmentKey, text string)
 	if err := checkKey(key); err != nil {
 		return domain.Segment{}, err
 	}
-	fp, err := c.lastFingerprint(ctx)
+	if !utf8.ValidString(text) {
+		// JSON would silently replace the bad bytes and encode other text
+		return domain.Segment{}, invalidText()
+	}
+	fp, prefix, err := c.lastFingerprint(ctx)
 	if err != nil {
 		return domain.Segment{}, err
 	}
@@ -225,19 +262,19 @@ func (c *Client) Encode(ctx context.Context, key domain.SegmentKey, text string)
 	body, err := c.postJSON(ctx, "encode", "/v1/encode",
 		map[string]any{"key": toWire(key), "text": text, "dtype": dtype}, limit)
 	if err != nil {
-		return domain.Segment{}, err
+		return domain.Segment{}, checkRejection(err, -1)
 	}
-	seg, err := readSegment(body, fp, c.maxSegmentTokens)
+	seg, err := readSegment(body, fp, c.maxSegmentTokens, prefix)
 	if errors.Is(err, domain.ErrFingerprint) {
 		// The sidecar may have been restarted with another model since the
 		// fingerprint was read. Ask again; if the segment is the new
 		// model's, return it under that fingerprint and let the caller
 		// compare.
-		fresh, ferr := c.Fingerprint(ctx)
+		fresh, freshPrefix, ferr := c.refresh(ctx)
 		if ferr != nil {
 			return domain.Segment{}, ferr
 		}
-		seg, err = readSegment(body, fresh, c.maxSegmentTokens)
+		seg, err = readSegment(body, fresh, c.maxSegmentTokens, freshPrefix)
 	}
 	if err != nil {
 		return domain.Segment{}, fmt.Errorf("sidecar: encode: %w", err)
@@ -293,6 +330,21 @@ func (c *Client) Load(ctx context.Context, key domain.SegmentKey, seg domain.Seg
 	if seg.Fingerprint.Key() != key.Fingerprint {
 		return fmt.Errorf("%w: segment does not belong under the key for %q", domain.ErrFingerprint, key.ID)
 	}
+	// A segment that does not start where the prefix ends would be moved by
+	// the wrong amount at read time.
+	fp, prefix, err := c.lastFingerprint(ctx)
+	if err == nil && fp != seg.Fingerprint {
+		fp, prefix, err = c.refresh(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	if fp != seg.Fingerprint {
+		return fmt.Errorf("%w: the sidecar runs %s", domain.ErrFingerprint, fp.Model)
+	}
+	if seg.BasePos != prefix {
+		return fmt.Errorf("sidecar: load: segment for %q was encoded at position %d, the prefix ends at %d", key.ID, seg.BasePos, prefix)
+	}
 	fkey, err := keyBytes(seg.Fingerprint)
 	if err != nil {
 		return err
@@ -334,8 +386,22 @@ func (c *Client) Generate(ctx context.Context, req ports.GenerateRequest) (ports
 		return ports.Generation{}, errors.New("sidecar: generate: max tokens must be positive")
 	}
 	body := map[string]any{"query": req.Query, "max_tokens": req.MaxTokens}
+	if !utf8.ValidString(req.Query) {
+		return ports.Generation{}, invalidText()
+	}
+	texts := -1 // how many texts were sent, or -1 for a segment request
 	if len(req.Texts) > 0 {
+		var bad []domain.Rejection
+		for i, t := range req.Texts {
+			if !utf8.ValidString(t) {
+				bad = append(bad, domain.Rejection{Index: i, Reason: "invalid_text"})
+			}
+		}
+		if len(bad) > 0 {
+			return ports.Generation{}, &domain.RejectedError{Items: bad}
+		}
 		body["texts"] = req.Texts
+		texts = len(req.Texts)
 	} else {
 		wk := make([]wireKey, len(req.Segments))
 		for i, k := range req.Segments {
@@ -350,7 +416,7 @@ func (c *Client) Generate(ctx context.Context, req ports.GenerateRequest) (ports
 	defer cancel()
 	raw, err := c.postJSON(ctx, "generate", "/v1/generate", body, maxJSONResponse)
 	if err != nil {
-		return ports.Generation{}, err
+		return ports.Generation{}, checkRejection(err, texts)
 	}
 	var w struct {
 		Text          *string `json:"text"`
@@ -401,6 +467,9 @@ func (c *Client) do(ctx context.Context, op, method, path, ctype string, body []
 	if body != nil {
 		req.Header.Set("Content-Type", ctype)
 	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, c.transportError(ctx, op, err)
@@ -435,18 +504,26 @@ func (c *Client) transportError(ctx context.Context, op string, err error) error
 	return fmt.Errorf("sidecar: %s: %w", op, err)
 }
 
-// replyError turns an error reply into an error. Three statuses carry a
+// replyError turns an error reply into an error. Four statuses carry a
 // meaning the core acts on; the sidecar uses each for nothing else.
 func replyError(op string, status int, raw []byte) error {
 	var w struct {
 		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
+			Code     string `json:"code"`
+			Message  string `json:"message"`
+			Rejected []struct {
+				Index  *int   `json:"index"`
+				Reason string `json:"reason"`
+			} `json:"rejected"`
 		} `json:"error"`
 	}
 	e := &Error{Status: status, Code: "unknown", Message: op + ": reply was not a sidecar error"}
-	if json.Unmarshal(raw, &w) == nil && w.Error.Code != "" {
+	parsed := json.Unmarshal(raw, &w) == nil
+	if parsed && w.Error.Code != "" {
 		e.Code, e.Message = w.Error.Code, op+": "+w.Error.Message
+	}
+	if !parsed {
+		w.Error.Rejected = nil
 	}
 	switch status {
 	case http.StatusConflict:
@@ -455,6 +532,38 @@ func replyError(op string, status int, raw []byte) error {
 		return fmt.Errorf("%w: %w", domain.ErrNotLoaded, e)
 	case http.StatusUnprocessableEntity:
 		return fmt.Errorf("%w: %w", domain.ErrContextSize, e)
+	case http.StatusNotAcceptable:
+		rej := &domain.RejectedError{}
+		for _, it := range w.Error.Rejected {
+			if it.Index == nil || it.Reason == "" {
+				return e // not a rejection the core can act on
+			}
+			rej.Items = append(rej.Items, domain.Rejection{Index: *it.Index, Reason: it.Reason})
+		}
+		if len(rej.Items) == 0 {
+			return e
+		}
+		return rej
 	}
 	return e
+}
+
+// checkRejection makes sure a rejection refers to the request as sent:
+// index -1 for a single record or the query, or the place of a text among
+// the texts that were sent, each at most once and in order. Anything else
+// is reported as a plain error, since the caller would drop the wrong
+// records.
+func checkRejection(err error, texts int) error {
+	var rej *domain.RejectedError
+	if !errors.As(err, &rej) {
+		return err
+	}
+	last := -2
+	for _, it := range rej.Items {
+		if it.Index < -1 || it.Index >= max(texts, 0) || it.Index <= last {
+			return fmt.Errorf("sidecar: rejection names text %d of %d, out of range or order", it.Index, max(texts, 0))
+		}
+		last = it.Index
+	}
+	return rej
 }

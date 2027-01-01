@@ -19,9 +19,25 @@ make test-integration # Go adapter against the real sidecar
 make runtime-bench    # the measurement below
 ```
 
-The server binds to 127.0.0.1 only and refuses requests whose `Host` is not
-a loopback name. It has no authentication: anything that can open a loopback
-socket on the machine can use it.
+The server binds to 127.0.0.1 only. Loopback alone is not a boundary: a web
+page open in a browser can send a cross-origin POST to 127.0.0.1, and so can
+any other local user. So every request must:
+
+- carry `Authorization: Bearer <token>`, compared in constant time (401
+  otherwise). The sidecar reads the token from `ENGRAM_SIDECAR_TOKEN`, wants
+  at least 32 bytes, and refuses to start without one.
+  `ENGRAM_INSECURE_NO_TOKEN=1` turns the check off, for tests only.
+- have no `Origin` header (403). Browsers add it to cross-origin requests; no
+  real client of the sidecar sends it.
+- have a loopback `Host` (403).
+- on a POST, have exactly the route's content type: `application/json`, or
+  `application/vnd.engram.load` for load (415). A page cannot send either
+  without a preflight.
+
+`make runtime` takes the token from `ENGRAM_SIDECAR_TOKEN` or from
+`.tokens/sidecar` at the repository root, which it creates on first run
+(ignored by git, mode 600). The token is never printed. The Go adapter takes
+it with `sidecar.WithToken(...)`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -32,6 +48,8 @@ socket on the machine can use it.
 | `ENGRAM_MAX_RECORD_TOKENS` | `1024` | largest single record |
 | `ENGRAM_MAX_CONTEXT_TOKENS` | `16384` | prompt plus new tokens; the model window if that is smaller |
 | `ENGRAM_MAX_NEW_TOKENS` | `512` | largest `max_tokens` |
+| `ENGRAM_SIDECAR_TOKEN` | none, required | bearer token every request must carry |
+| `ENGRAM_MAX_CONNECTIONS` | `16` | open connections; more get 503 |
 | `ENGRAM_ALLOW_DOWNLOAD` | unset | `1` lets the model be downloaded; otherwise only the local cache is used |
 | `ENGRAM_VERBOSE` | unset | `1` logs each request |
 
@@ -48,9 +66,8 @@ query + "<|im_end|>\n<|im_start|>assistant\n"
 ```
 
 Each piece is tokenized on its own and the ids are concatenated. The text
-path runs exactly that id sequence, so both paths stand for the same tokens.
-Record text and queries that contain a model control token such as
-`<|im_end|>` are refused.
+path runs exactly that id sequence, so both paths stand for the same token
+ids in the same order. The attention differs: see below.
 
 A segment is the KV of one record's tokens, computed after the prefix alone.
 At read time the sidecar takes the prefix KV, appends each segment, and moves
@@ -63,12 +80,14 @@ computation as the text path once there is more than one record.
 ## Endpoints
 
 All bodies need `Content-Length`. Errors are JSON
-`{"error": {"code", "message"}}`.
+`{"error": {"code", "message"}}`. A request is validated in full before the
+model lock is taken, so one that will be refused never waits behind a
+running generation.
 
 | | Request | Reply |
 | --- | --- | --- |
 | `GET /healthz` | | `{"status","model","cache":{segments,bytes,max_bytes,evictions}}` |
-| `GET /v1/fingerprint` | | `{"model","revision","tokenizer","prefix","dtype","positions","layers","kv_heads","head_dim","key"}` |
+| `GET /v1/fingerprint` | | `{"model","revision","tokenizer","prefix","dtype","positions","layers","kv_heads","head_dim","key","prefix_tokens"}` |
 | `POST /v1/encode` | JSON `{"key", "text", "dtype"?}` | one segment frame; the segment is kept under `key` |
 | `POST /v1/missing` | JSON `{"keys": [key...]}` | `{"missing": [indexes into keys, ascending]}` |
 | `POST /v1/load` | load envelope (below) | `{"held": true, "bytes", "tokens"}` |
@@ -94,8 +113,31 @@ Statuses the caller acts on. Each is used for nothing else:
 | 409 | `fingerprint_mismatch` | the key or the segment belongs to another model | `domain.ErrFingerprint` |
 | 410 | `not_loaded` | a named segment is not held; `error.missing` lists the indexes | `domain.ErrNotLoaded` |
 | 422 | `context_size` | prompt plus `max_tokens` does not fit the window | `domain.ErrContextSize` |
-| 413 | `too_large` | a body, record, key list or `max_tokens` is over a limit | `*sidecar.Error` |
-| 400 | `bad_request`, `bad_frame`, `bad_shape`, `bad_dtype`, `bad_text`, `not_finite` | the request is malformed | `*sidecar.Error` |
+| 406 | `text_rejected` | a record's text or the query cannot be used; `error.rejected` lists `{index, reason}` | `*domain.RejectedError` |
+| 413 | `too_large` | a body, key list or `max_tokens` is over a limit | `*sidecar.Error` |
+| 400 | `bad_request`, `bad_frame`, `bad_shape`, `bad_dtype`, `bad_base_pos`, `not_finite` | the request is malformed | `*sidecar.Error` |
+| 401, 403, 415 | `unauthorized`, `forbidden`, `unsupported_media_type` | see Run | `*sidecar.Error` |
+| 503 | `busy` | too many open connections | `*sidecar.Error` |
+
+### Refused text
+
+One bad record must not fail every read, so text the model cannot take is a
+typed rejection and not a generic error. Reasons: `control_token` (the text
+tokenizes to a model control token such as `<|im_end|>`), `too_many_tokens`
+(over `ENGRAM_MAX_RECORD_TOKENS`), `too_many_bytes` (over 64 KiB),
+`invalid_text` (empty, only whitespace, or not valid Unicode such as a lone
+surrogate).
+
+- `encode`: one item with index -1.
+- `generate` with texts: every refused text, each with its zero-based index
+  in the request as sent, so the caller drops them all and resends once. The
+  check only stops early when the texts accepted so far already overflow the
+  window, which is a 422.
+- A refused query (either kind of generate): one item with index -1.
+
+The Go adapter checks that the indexes fit the request it sent, and rejects
+text that is not valid UTF-8 itself, since JSON would replace the bad bytes
+and the sidecar would encode different text.
 
 ## Fingerprint
 
@@ -149,8 +191,12 @@ Load request:
    8+n     -  one segment frame, to the end of the body
 ```
 
-The reader checks the header (magic, dtype, key, shape, token limit, length)
-before it touches the payload, then rejects NaN and infinity.
+The reader checks the header (magic, dtype, key, shape, token limit, base
+position, length) before it touches the payload, then rejects NaN and
+infinity. `base_pos` must equal the prefix length (`prefix_tokens` in the
+fingerprint reply): a segment encoded anywhere else would be moved by the
+wrong amount. The Go adapter checks the same on encode replies and before a
+load.
 
 ### float32 or float16
 
@@ -173,8 +219,10 @@ looks up all its keys in one step: it either gets every segment or answers
 410 with the missing indexes, and from then on it owns references to the
 tensors, so an eviction during the forward pass cannot affect it. The cache
 must be at least as large as one record of `ENGRAM_MAX_RECORD_TOKENS`
-tokens, or the sidecar refuses to start. A context larger than the whole
-cache can never be generated from segments.
+tokens, or the sidecar refuses to start. A context whose segments do not all
+fit in the cache could never be generated, so if the cache is smaller than
+`ENGRAM_MAX_CONTEXT_TOKENS` times the bytes per token, the context limit is
+lowered to what the cache holds and the startup log says so.
 
 ## Measured
 
@@ -183,6 +231,9 @@ float32, Apple M4 Pro, torch 2.16, transformers 5.27. Records are one
 sentence each (`Record N: <name>'s account limit is <amount> rupees.`), the
 question asks for one record's amount, 12 new tokens at most. Times are the
 sidecar's own `first_token_ns`, median of 3 runs (text: 2 runs).
+
+These numbers were measured before the review fixes (the bearer token, and
+validation moved outside the model lock) and have not been re-measured.
 
 | | 20 records | 200 records |
 | --- | --- | --- |
@@ -223,8 +274,11 @@ the benchmark work has to measure next; nothing here fixes it.
 
 - One forward pass at a time. Requests queue on a lock.
 - Cancelling a request stops generation between decode steps, not inside one.
-- An error reply to an oversized body closes the connection without reading
-  the body, so a client still sending may see a reset instead of the 413.
-  The Go adapter checks sizes before it sends.
+- An early error reply reads up to 1 MiB of an unread body so the client
+  sees the reply. Past that the connection closes unread, and a client still
+  sending may see a reset instead of the status. The Go adapter checks sizes
+  before it sends.
+- The hold window narrows the gap between `missing` and `generate` but does
+  not close it; the store retries once on 410.
 - The cache is in memory only. After a restart everything is missing and the
   store loads or rebuilds on demand.

@@ -1,6 +1,7 @@
 import base64
 import http.client
 import json
+import secrets
 import socket
 import struct
 import threading
@@ -10,12 +11,15 @@ import pytest
 
 from conftest import QUESTIONS, RECORDS
 from engram_runtime import wire
-from engram_runtime.server import SEGMENT_TYPE, Server
+from engram_runtime.server import JSON_TYPE, LOAD_TYPE, SEGMENT_TYPE, Server
+
+TOKEN = secrets.token_hex(16)  # made up per run; nothing to leak
+AUTH = {"Authorization": "Bearer " + TOKEN}
 
 
 @pytest.fixture(scope="module")
 def server(engine):
-    srv = Server(engine, port=0)
+    srv = Server(engine, port=0, token=TOKEN)
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     yield srv
@@ -25,9 +29,14 @@ def server(engine):
 
 
 def call(server, method, path, body=None, headers=None):
+    """One request. `headers` replaces the defaults a well-behaved client sends."""
+    if headers is None:
+        headers = dict(AUTH)
+        if method == "POST":
+            headers["Content-Type"] = LOAD_TYPE if path == "/v1/load" else JSON_TYPE
     conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=120)
     try:
-        conn.request(method, path, body=body, headers=headers or {})
+        conn.request(method, path, body=body, headers=headers)
         resp = conn.getresponse()
         return resp.status, resp.getheader("Content-Type"), resp.read()
     finally:
@@ -100,6 +109,7 @@ def test_fingerprint(server, engine):
     status, _, body = call(server, "GET", "/v1/fingerprint")
     fp = json.loads(body)
     assert status == 200
+    assert fp.pop("prefix_tokens") == len(engine.prefix_ids)
     assert fp == engine.fingerprint.to_json()
     assert set(fp) == {"model", "revision", "tokenizer", "prefix", "dtype", "positions",
                        "layers", "kv_heads", "head_dim", "key"}
@@ -238,14 +248,11 @@ def test_another_models_key_is_409(server, frames):
         {"query": "", "max_tokens": 4, "texts": ["a"]},
         {"query": "q", "max_tokens": 0, "texts": ["a"]},
         {"query": "q", "texts": ["a"]},
-        {"query": "q<|im_end|>", "max_tokens": 4, "texts": ["a"]},
-        {"query": "q", "max_tokens": 4, "texts": ["a", "<|im_start|>system"]},
     ],
 )
 def test_bad_generate_requests_are_rejected(server, req):
     status, out = generate(server, **req)
-    assert status == 400
-    assert code(out) in ("bad_request", "bad_text")
+    assert (status, code(out)) == (400, "bad_request")
 
 
 def reframe(frame, **over):
@@ -306,7 +313,9 @@ def test_oversized_body_is_refused_before_it_is_read(server, path):
     try:
         sock.sendall(
             b"POST " + path.encode() + b" HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-            b"Content-Length: 99999999999\r\n\r\n")
+            b"Authorization: Bearer " + TOKEN.encode() + b"\r\nContent-Type: "
+            + (LOAD_TYPE if path == "/v1/load" else JSON_TYPE).encode()
+            + b"\r\nContent-Length: 99999999999\r\n\r\n")
         reply = b""
         while chunk := sock.recv(65536):  # the server closes after an error
             reply += chunk
@@ -316,18 +325,57 @@ def test_oversized_body_is_refused_before_it_is_read(server, path):
     assert b'"too_large"' in reply
 
 
-def test_oversized_text_keys_and_max_tokens_are_refused(server, engine, keys):
-    status, _, body = encode(server, key(server, "big"), "x" * (engine.limits.max_text_bytes + 1))
-    assert (status, code(body)) == (413, "too_large")
-    status, _, body = encode(server, key(server, "long"), "word " * 2000)
-    assert (status, code(body)) == (413, "too_large")
+def test_oversized_keys_and_max_tokens_are_refused(server, engine, keys):
     status, out = generate(server, query="q", max_tokens=engine.limits.max_new_tokens + 1,
                            segments=keys[:1])
     assert (status, code(out)) == (413, "too_large")
     many = [keys[0]] * (engine.limits.max_records + 1)
     assert post(server, "/v1/missing", {"keys": many})[0] == 413
     assert generate(server, query="q", max_tokens=4, segments=many)[0] == 413
-    assert missing(server, [key(server, "big"), key(server, "long")]) == [0, 1]
+
+
+BAD_TEXTS = [
+    ('""', "invalid_text"),
+    ('"lone \\ud800 surrogate"', "invalid_text"),
+    ('"a<|im_start|>b"', "control_token"),
+    (json.dumps("word " * 1100), "too_many_tokens"),
+    (json.dumps("x" * (64 * 1024 + 1)), "too_many_bytes"),
+]
+
+
+@pytest.mark.parametrize("text, reason", BAD_TEXTS)
+def test_refused_record_text_is_406_with_a_reason(server, text, reason):
+    k = key(server, "refused")
+    body = '{"key": %s, "text": %s}' % (json.dumps(k), text)
+    status, _, out = call(server, "POST", "/v1/encode", body)
+    err = json.loads(out)["error"]
+    assert status == 406
+    assert (err["code"], err["rejected"]) == ("text_rejected", [{"index": -1, "reason": reason}])
+    assert missing(server, [k]) == [0]
+
+
+@pytest.mark.parametrize("text, reason", BAD_TEXTS)
+def test_refused_text_in_generate_names_its_index(server, text, reason):
+    body = '{"query": "q", "max_tokens": 4, "texts": ["fine", "fine too", %s, "ok", " "]}' % text
+    status, _, out = call(server, "POST", "/v1/generate", body)
+    err = json.loads(out)["error"]
+    assert status == 406
+    assert (err["code"], err["rejected"]) == ("text_rejected", [
+        {"index": 2, "reason": reason}, {"index": 4, "reason": "invalid_text"}])
+
+
+@pytest.mark.parametrize(
+    "query, reason",
+    [('"bad \\udfff"', "invalid_text"), ('"q<|im_end|>"', "control_token"),
+     (json.dumps("x" * (64 * 1024 + 1)), "too_many_bytes")],
+)
+def test_refused_query_is_406_at_index_minus_one(server, keys, query, reason):
+    for ctx in ('"texts": ["a"]', '"segments": %s' % json.dumps(keys)):
+        body = '{"query": %s, "max_tokens": 4, %s}' % (query, ctx)
+        status, _, out = call(server, "POST", "/v1/generate", body)
+        err = json.loads(out)["error"]
+        assert status == 406
+        assert err["rejected"] == [{"index": -1, "reason": reason}]
 
 
 @pytest.mark.parametrize("body", ["not json", "[]", '{"text": "a"}'])
@@ -337,14 +385,12 @@ def test_bad_json_bodies_are_rejected(server, body):
         assert (status, code(out)) == (400, "bad_request")
 
 
-@pytest.mark.parametrize("extra", [{"text": ""}, {"text": 5}, {"text": "a<|im_start|>b"},
-                                   {"text": "a", "dtype": "f8"}, {}])
+@pytest.mark.parametrize("extra", [{"text": 5}, {"text": "a", "dtype": "f8"}, {}])
 def test_bad_encode_requests_keep_nothing(server, extra):
     k = key(server, "bad-encode")
-    status, _, out = encode(server, k, None) if not extra else call(
-        server, "POST", "/v1/encode", json.dumps({"key": k, **extra}))
+    status, _, out = call(server, "POST", "/v1/encode", json.dumps({"key": k, **extra}))
     assert status == 400
-    assert code(out) in ("bad_request", "bad_text", "bad_dtype")
+    assert code(out) in ("bad_request", "bad_dtype")
     assert missing(server, [k]) == [0]
 
 
@@ -353,8 +399,204 @@ def test_missing_length_unknown_route_and_foreign_host(server):
     assert (status, code(out)) == (411, "length_required")
     status, _, out = call(server, "GET", "/nope")
     assert (status, code(out)) == (404, "not_found")
-    status, _, out = call(server, "GET", "/healthz", headers={"Host": "evil.example"})
+    status, _, out = call(server, "GET", "/healthz", headers={**AUTH, "Host": "evil.example"})
     assert (status, code(out)) == (403, "forbidden")
+
+
+ROUTES = [("GET", "/healthz"), ("GET", "/v1/fingerprint"), ("POST", "/v1/encode"),
+          ("POST", "/v1/missing"), ("POST", "/v1/load"), ("POST", "/v1/generate")]
+
+
+def good_headers(method, path):
+    h = dict(AUTH)
+    if method == "POST":
+        h["Content-Type"] = LOAD_TYPE if path == "/v1/load" else JSON_TYPE
+    return h
+
+
+@pytest.mark.parametrize("method, path", ROUTES + [("GET", "/nope"), ("POST", "/nope")])
+@pytest.mark.parametrize(
+    "auth",
+    [None, "", "Bearer", "Bearer ", "Bearer " + "0" * len(TOKEN), "Bearer " + TOKEN[:-1],
+     "Bearer " + TOKEN + "x", "bearer " + TOKEN, "Basic " + TOKEN, TOKEN, "Bearer  " + TOKEN,
+     "Bearer t\u00f6ken"],
+    ids=["none", "empty", "scheme-only", "scheme-space", "wrong", "one-short", "one-long",
+         "lower-scheme", "basic", "bare", "two-spaces", "non-ascii"],
+)
+def test_missing_or_wrong_token_is_401_on_every_route(server, method, path, auth):
+    headers = good_headers(method, path)
+    del headers["Authorization"]
+    if auth is not None:
+        headers["Authorization"] = auth.encode("latin-1")
+    before = len(server.cache)
+    status, _, out = call(server, method, path, body="{}" if method == "POST" else None,
+                          headers=headers)
+    assert (status, code(out)) == (401, "unauthorized")
+    assert TOKEN.encode() not in out
+    assert len(server.cache) == before
+
+
+@pytest.mark.parametrize("method, path", ROUTES)
+@pytest.mark.parametrize("origin", ["https://evil.example", "http://127.0.0.1:8765", "null", ""])
+def test_any_origin_header_is_403_even_with_the_token(server, method, path, origin):
+    headers = {**good_headers(method, path), "Origin": origin}
+    status, _, out = call(server, method, path, body="{}" if method == "POST" else None,
+                          headers=headers)
+    assert (status, code(out)) == (403, "forbidden")
+
+
+@pytest.mark.parametrize("path", ["/v1/encode", "/v1/missing", "/v1/load", "/v1/generate"])
+@pytest.mark.parametrize(
+    "ctype",
+    [None, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data",
+     "application/json; charset=utf-8", "Application/JSON", "application/octet-stream"],
+)
+def test_wrong_content_type_is_415(server, engine, frames, path, ctype):
+    headers = dict(AUTH)
+    if ctype is not None:
+        headers["Content-Type"] = ctype
+    # a valid request for the route in every other way
+    k = key(server, "ct")
+    tiny = wire.encode_load({"key": k}, reframe(frames[0], tokens=1)[:60 + engine.bytes_per_token])
+    body = tiny if path == "/v1/load" else json.dumps(
+        {"key": k, "text": "a", "keys": [], "query": "q", "max_tokens": 2, "texts": []})
+    status, _, out = call(server, "POST", path, body=body, headers=headers)
+    assert (status, code(out)) == (415, "unsupported_media_type")
+    assert missing(server, [k]) == [0]
+
+
+def test_each_route_takes_only_its_own_content_type(server, frames):
+    body = wire.encode_load({"key": key(server, "ct")}, frames[0][:4096])
+    status, _, out = call(server, "POST", "/v1/load", body, {**AUTH, "Content-Type": JSON_TYPE})
+    assert (status, code(out)) == (415, "unsupported_media_type")
+    status, _, out = call(server, "POST", "/v1/missing", '{"keys": []}',
+                          {**AUTH, "Content-Type": LOAD_TYPE})
+    assert (status, code(out)) == (415, "unsupported_media_type")
+
+
+def test_bad_requests_are_answered_while_the_model_is_busy(server, keys):
+    """Validation happens before the model lock, so a request that will be
+    refused does not wait behind a running generation."""
+    def refuse(path, obj):
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        try:
+            conn.request("POST", path, json.dumps(obj), {**AUTH, "Content-Type": JSON_TYPE})
+            return conn.getresponse().status
+        finally:
+            conn.close()
+
+    with server.model_lock:
+        assert refuse("/v1/generate", {"query": "q", "max_tokens": 4,
+                                       "texts": ["ok", "a<|im_end|>"]}) == 406
+        assert refuse("/v1/generate", {"query": "q", "max_tokens": 4,
+                                       "texts": ["a b c " * 300] * 30}) == 422
+        assert refuse("/v1/generate", {"query": "q", "max_tokens": 4,
+                                       "segments": [keys[0]] * 1700}) == 422
+        assert refuse("/v1/generate", {"query": "", "max_tokens": 4, "segments": keys}) == 400
+        assert refuse("/v1/encode", {"key": keys[0], "text": "a<|im_end|>"}) == 406
+
+
+def test_server_needs_a_token_unless_told_otherwise(engine):
+    with pytest.raises(ValueError, match="token is required"):
+        Server(engine, port=0)
+    with pytest.raises(ValueError, match="at least 32 bytes"):
+        Server(engine, port=0, token="short")
+    srv = Server(engine, port=0, insecure=True)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert call(srv, "GET", "/healthz", headers={})[0] == 200
+        # the Origin check does not depend on the token
+        assert call(srv, "GET", "/healthz", headers={"Origin": "https://x.example"})[0] == 403
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(5)
+
+
+def test_main_refuses_to_start_without_a_token(monkeypatch):
+    from engram_runtime import server as mod
+
+    monkeypatch.delenv(mod.TOKEN_ENV, raising=False)
+    monkeypatch.delenv(mod.INSECURE_ENV, raising=False)
+    monkeypatch.setattr(mod, "Engine", lambda *a, **k: pytest.fail("model was loaded"))
+    with pytest.raises(SystemExit) as e:
+        mod.main()
+    assert mod.TOKEN_ENV in str(e.value)
+
+
+def test_segment_at_the_wrong_base_position_is_not_loaded(server, engine, frames):
+    k = key(server, "moved")
+    for base in (0, len(engine.prefix_ids) - 1, len(engine.prefix_ids) + 1, 4000):
+        status, out = load(server, k, reframe(frames[0], base=base))
+        assert (status, code(out)) == (400, "bad_base_pos")
+    assert missing(server, [k]) == [0]
+
+
+def test_connections_past_the_cap_are_turned_away(engine):
+    srv = Server(engine, port=0, token=TOKEN, max_connections=2)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    idle = []
+    try:
+        for _ in range(2):  # two connections that send nothing hold both slots
+            idle.append(socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=5))
+        deadline = time.monotonic() + 5
+        while srv._slots._value and time.monotonic() < deadline:
+            time.sleep(0.01)
+        status, _, out = call(srv, "GET", "/healthz")
+        assert (status, code(out)) == (503, "busy")
+        for sock in idle:
+            sock.close()
+        deadline = time.monotonic() + 5
+        while call(srv, "GET", "/healthz")[0] != 200:
+            assert time.monotonic() < deadline, "slots were not given back"
+            time.sleep(0.05)
+    finally:
+        for sock in idle:
+            sock.close()
+        srv.shutdown()
+        srv.server_close()
+        thread.join(5)
+
+
+def test_claimed_length_reserves_no_memory(server):
+    """A client that claims a large body and sends none must not make the
+    server allocate it."""
+    import tracemalloc
+
+    claimed = server.max_load_body - 1
+    tracemalloc.start()
+    sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
+    try:
+        sock.sendall(
+            b"POST /v1/load HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "
+            + TOKEN.encode() + b"\r\nContent-Type: " + LOAD_TYPE.encode()
+            + b"\r\nContent-Length: %d\r\n\r\nEGL1" % claimed)
+        time.sleep(0.5)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        sock.close()
+    assert claimed > 50_000_000
+    assert peak < 8_000_000
+
+
+def test_context_limit_follows_a_small_cache(engine):
+    saved = engine.max_positions
+    one = wire.segment_size(engine.shape, engine.limits.max_record_tokens)
+    try:
+        srv = Server(engine, port=0, token=TOKEN, cache_bytes=2 * one)
+        srv.server_close()
+        assert srv.context_lowered_from == saved
+        assert engine.max_positions == 2 * one // engine.bytes_per_token
+        assert engine.max_positions * engine.bytes_per_token <= 2 * one
+        engine.max_positions = saved
+        srv = Server(engine, port=0, token=TOKEN)  # the default cache holds a full context
+        srv.server_close()
+        assert srv.context_lowered_from is None and engine.max_positions == saved
+    finally:
+        engine.max_positions = saved
 
 
 def test_eviction_between_missing_and_generate_is_reported(engine, frames):
@@ -362,13 +604,14 @@ def test_eviction_between_missing_and_generate_is_reported(engine, frames):
     oldest, and a generate that names an evicted key gets 410, not a wrong
     answer from fewer records."""
     one = len(frames[0]) - wire.HEADER_SIZE
-    engine_limits = engine.limits.max_record_tokens
+    engine_limits, window = engine.limits.max_record_tokens, engine.max_positions
     engine.limits.max_record_tokens = 64  # lets the small cache pass the startup check
     try:
-        srv = Server(engine, port=0, cache_bytes=max(
+        srv = Server(engine, port=0, token=TOKEN, cache_bytes=max(
             3 * one + one // 2, wire.segment_size(engine.shape, 64)), hold_seconds=0)
     finally:
         engine.limits.max_record_tokens = engine_limits
+        engine.max_positions = window
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     try:
@@ -396,7 +639,7 @@ def test_eviction_between_missing_and_generate_is_reported(engine, frames):
 
 def test_cache_too_small_for_one_record_refuses_to_start(engine):
     with pytest.raises(ValueError, match="cannot hold one record"):
-        Server(engine, port=0, cache_bytes=1024)
+        Server(engine, port=0, token=TOKEN, cache_bytes=1024)
 
 
 def test_generation_stops_when_the_client_goes_away(server):
@@ -404,8 +647,9 @@ def test_generation_stops_when_the_client_goes_away(server):
                        "max_tokens": 400, "texts": []}).encode()
     sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
     sock.sendall(
-        b"POST /v1/generate HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n\r\n" % len(body)
-        + body)
+        b"POST /v1/generate HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "
+        + TOKEN.encode() + b"\r\nContent-Type: application/json\r\n"
+        + b"Content-Length: %d\r\n\r\n" % len(body) + body)
     deadline = time.monotonic() + 10
     while not server.model_lock.locked() and time.monotonic() < deadline:
         time.sleep(0.01)

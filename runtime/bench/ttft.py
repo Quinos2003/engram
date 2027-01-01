@@ -21,6 +21,7 @@ import base64
 import http.client
 import json
 import os
+import secrets
 import socket
 import statistics
 import subprocess
@@ -45,14 +46,19 @@ def records(n: int) -> list[str]:
 
 
 class Client:
-    def __init__(self, port: int):
+    def __init__(self, port: int, token: str):
         self.port = port
+        self.auth = "Bearer " + token
 
     def call(self, method, path, body=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3600)
         try:
             t = time.perf_counter_ns()
-            conn.request(method, path, body=body)
+            headers = {"Authorization": self.auth}
+            if method == "POST":
+                headers["Content-Type"] = (
+                    "application/vnd.engram.load" if path == "/v1/load" else "application/json")
+            conn.request(method, path, body=body, headers=headers)
             resp = conn.getresponse()
             data = resp.read()
             wall = time.perf_counter_ns() - t
@@ -72,11 +78,13 @@ def start_sidecar():
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     sock.close()
-    env = dict(os.environ, ENGRAM_PORT=str(port), HF_HUB_OFFLINE="1")
+    token = secrets.token_hex(24)  # for this run only
+    env = dict(os.environ, ENGRAM_PORT=str(port), HF_HUB_OFFLINE="1",
+               ENGRAM_SIDECAR_TOKEN=token)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     proc = subprocess.Popen([sys.executable, "-m", "engram_runtime"], cwd=root, env=env,
                             stdout=subprocess.DEVNULL)
-    client = Client(port)
+    client = Client(port, token)
     for _ in range(1200):
         if proc.poll() is not None:
             raise RuntimeError("sidecar exited before it was ready")
