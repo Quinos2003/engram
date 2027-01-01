@@ -12,6 +12,7 @@ usage: timing.py MODEL
 
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -27,7 +28,18 @@ SIZES = (20, 200)
 TIMED = ["text", "seg", "sep", "repeat_q", "lex_last", "nb_dummy_16", "nb_dummy_16+lex_last",
          "pfx_dummy_16", "rc_first_1", "rc_first_2", "rc_first_4", "rc_first_8", "rc_dev_1",
          "rc_dev_5", "rc_dev_10", "rc_dev_20", "rc_dev_40", "rc_dev_80", "bridge_stub",
-         "bridge_ids", "bridge_keys", "reread_lex_1", "reread_lex_3", "reread_attn_1"]
+         "bridge_ids", "bridge_keys", "reread_lex_1", "reread_lex_3", "reread_attn_1",
+         "only_lex_1_text", "only_lex_3_text", "nb_fresh_16", "nb_fresh_16+lex_last"]
+
+
+def cpu_state() -> str:
+    """The machine-wide CPU line from top, e.g. '12% user, 8% sys, 80% idle'."""
+    try:
+        top = subprocess.run(["top", "-l", "2", "-n", "0"], capture_output=True, text=True,
+                             timeout=30).stdout
+        return [x for x in top.splitlines() if x.startswith("CPU usage")][-1].split(": ", 1)[1]
+    except Exception:
+        return "unknown"
 
 
 def main():
@@ -36,8 +48,10 @@ def main():
     r = Runner(name)
     ms = registry(r.L)
     recs_all = data.records(SEED, "template", "fam:0", 200)
-    # other work on the machine stretches every number here
-    out = {"model": name, "load_average_at_start": os.getloadavg()[0], "sizes": {}}
+    # other work on the machine stretches every number here, so say how
+    # busy it was
+    out = {"model": name, "load_average_at_start": os.getloadavg()[0], "cpu_at_start": cpu_state(),
+           "sizes": {}}
     for n in SIZES:
         recs = recs_all[:n]
         cx = Cx(r, recs, keep=tuple(split_points(r.L)), kind="template")
@@ -75,6 +89,8 @@ def main():
                         "text": sum(len(x["text"]) + 1 for x in recs)}
         out["sizes"][str(n)] = res
     with open(os.path.join(RESULTS, f"timing_{name}.json"), "w") as f:
+        out["load_average_at_end"] = os.getloadavg()[0]
+        out["cpu_at_end"] = cpu_state()
         json.dump(out, f, indent=1)
 
 
