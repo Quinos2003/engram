@@ -8,6 +8,9 @@ Record kinds, by how alike the records in one context are:
   unrelated  every record uses a different sentence and a different subject
   template   one sentence, a different person per record
   entity     one person, a different attribute per record (all 4-digit values)
+  hard       the template sentence with full names, where every first name
+             is shared by two records with different surnames, and a
+             question that does not repeat the record's wording
 """
 
 from __future__ import annotations
@@ -32,6 +35,22 @@ Milan Neeraj Payal Ronit Sejal Tanish Uttara Viren Yashoda Zarina Agastya Bansi 
 Ehsan Fenil Gunjan Hemant Ishita Jagat Kalpana Luv Mayank Nirali Prem Rhea Sagar Tanuja
 Ulhas Vrinda Yashpal Zenia""".split()
 assert len(NAMES) == len(set(NAMES)) and len(NAMES) >= 224, (len(NAMES), len(set(NAMES)))
+
+# names used only for made-up records, so a made-up subject can never be a
+# real one
+FRESH_NAMES = """Aarav Bhavesh Chitra Devika Eshwar Gayatri Harish Ishwar Jyoti Kailash Lakshmi
+Manoj Nirmala Om Padma Raghav Sarita Trilok Upasana Vasudha Waheeda Yogita Zakir Ambika Baldev
+Chandni Dilip Ganesh Hemlata Indu Jagdish Kusum Lalita Mukesh Nalini Prakash Rukmini Shankar
+Tripti Urmi Vimal Yashwant Zubeida Anjali Brijesh""".split()
+assert len(FRESH_NAMES) == len(set(FRESH_NAMES)) >= 44 and not set(FRESH_NAMES) & set(NAMES)
+
+SURNAMES = """Sharma Verma Gupta Mehta Iyer Nair Reddy Rao Patel Shah Joshi Kulkarni Desai Menon
+Pillai Bose Ghosh Dutta Sen Roy Kapoor Khanna Malhotra Chopra Bhatia Saxena Mishra Tiwari Pandey
+Dubey Yadav Chauhan Rathore Sinha Jha Thakur Naidu Shetty Hegde Kamath""".split()
+FRESH_SURNAMES = """Agarwal Bansal Goyal Jain Mittal Singhal Arora Sethi Gill Sandhu Dhillon Bajwa
+Fernandes Pinto Lobo Dsouza Mukherjee Banerjee Chatterjee Ganguly Acharya Bhatt Trivedi
+Vyas""".split()
+assert not set(SURNAMES) & set(FRESH_SURNAMES)
 
 CITIES = "Pune Delhi Mumbai Chennai Jaipur Kochi Nagpur Surat Bhopal Indore Patna Agra Mysore Shimla Ranchi Goa".split()
 DAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
@@ -106,12 +125,12 @@ def _draw(rng, spec, names):
     return rng.choice(spec)
 
 
-def records(seed: int, kind: str, ctx: int, n: int) -> list[dict]:
+def records(seed: int, kind: str, ctx: int, n: int, fresh: bool = False) -> list[dict]:
     """n records for one context. Each is {id, text, subject, value, question,
     kind}. The id is the record's place in the list, starting at 1; nothing
     else in the text depends on the place."""
     rng = _rng(seed, kind, ctx)
-    names = NAMES[:]
+    names = FRESH_NAMES[:] if fresh else NAMES[:]
     rng.shuffle(names)
     spare = [names.pop() for _ in range(24)]  # never in the records: for "absent" questions
     out = []
@@ -130,6 +149,17 @@ def records(seed: int, kind: str, ctx: int, n: int) -> list[dict]:
             out.append({"subject": attrs[i], "value": str(values[i]), "ak": "num",
                         "body": f"{name}'s {attrs[i]} is {values[i]}.",
                         "question": f"What is {name}'s {attrs[i]}?", "tail": NUM_ONLY})
+    elif kind == "hard":
+        firsts = [names.pop() for _ in range((n + 1) // 2)] * 2
+        lasts = rng.sample(FRESH_SURNAMES if fresh else SURNAMES, n)
+        values = rng.sample(range(1000, 10000), n)
+        order = list(range(n))
+        rng.shuffle(order)
+        for i, j in enumerate(order):
+            name = f"{firsts[j]} {lasts[i]}"
+            out.append({"subject": name, "value": str(values[i]), "ak": "num",
+                        "body": f"{name}'s account limit is {values[i]} rupees.",
+                        "question": f"How much may {name} spend at most?", "tail": NUM_ONLY})
     elif kind == "unrelated":
         used = set()
         for stmt, q, slots in rng.sample(UNRELATED, n):
@@ -246,3 +276,11 @@ def score(q: dict, out: str) -> bool:
     if ak == "unknown":
         return "unknown" in out.lower() and not numbers(out)
     raise ValueError(ak)
+
+
+def exact(q: dict, out: str) -> bool:
+    """The stricter reading: the answer is the gold value and nothing else
+    (case, surrounding space and a final full stop aside)."""
+    if q["ak"] == "unknown":
+        return out.strip().strip(".'\"").lower() == "unknown"
+    return out.strip().rstrip(".").lower() == q["gold"].lower()
