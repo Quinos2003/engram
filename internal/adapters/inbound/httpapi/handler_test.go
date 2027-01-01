@@ -858,3 +858,27 @@ func TestRefusedRecordsAreListedInTheError(t *testing.T) {
 		t.Fatalf("unexpected skipped in %s", r.body)
 	}
 }
+
+// ServeMux redirects a path that is not clean before any route runs. A
+// caller without the token must get the 401 and not that redirect.
+func TestUncleanPathsAreNotAnsweredBeforeTheToken(t *testing.T) {
+	h, _ := newAPI(Options{})
+	for _, target := range []string{"//healthz", "/v1/x/../healthz", "/v1/records/./x"} {
+		for _, hdr := range [][]string{{"-", "Authorization"}, {"Authorization", "Bearer wrong"}} {
+			r := call(h, "GET", target, "", hdr...)
+			if r.status != 401 || r.problem(t).Code != "unauthorized" {
+				t.Errorf("GET %s with %q: %d %s", target, hdr, r.status, r.body)
+			}
+			if loc := r.header.Get("Location"); loc != "" {
+				t.Errorf("GET %s with %q: redirected to %q", target, hdr, loc)
+			}
+		}
+		if r := call(h, "GET", target, "", "Origin", "https://evil.example"); r.status != 403 {
+			t.Errorf("GET %s with an Origin: %d", target, r.status)
+		}
+		// With the token the mux's own handling is untouched.
+		if r := call(h, "GET", target, ""); r.status == 401 || r.status == 403 {
+			t.Errorf("GET %s with the token: %d", target, r.status)
+		}
+	}
+}

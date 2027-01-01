@@ -82,7 +82,27 @@ func New(store ports.Store, o Options) (http.Handler, error) {
 	mux.HandleFunc("/v1/stats", h.route(o.RequestTimeout, map[string]handlerFunc{http.MethodGet: h.stats}))
 	mux.HandleFunc("/v1/verify", h.route(o.AskTimeout, map[string]handlerFunc{http.MethodPost: h.verify}))
 	mux.HandleFunc("/", h.route(o.RequestTimeout, nil))
-	return mux, nil
+	return h.guard(mux), nil
+}
+
+// guard checks the caller before the mux sees the request. ServeMux
+// answers a path that is not clean ("//healthz", "/v1/x/../healthz") with
+// a redirect on its own, before any route runs; with the check in front,
+// nothing at all is answered to a caller without the token.
+func (h *handler) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, ok := h.checkCaller(r)
+		if ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if p.Status == http.StatusUnauthorized {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+		}
+		// Neither the path nor any header is logged.
+		h.o.Logger.Info("request refused", "method", r.Method, "status", p.Status, "code", p.Code)
+		writeProblem(w, p)
+	})
 }
 
 // handlerFunc returns the reply to encode, or an error to map.
@@ -97,8 +117,7 @@ func badRequest(code, format string, a ...any) error {
 	return &problemError{Problem{Status: http.StatusBadRequest, Code: code, Message: fmt.Sprintf(format, a...)}}
 }
 
-// route wraps the handlers of one path: it checks who is calling, picks the
-// handler by method, sets the deadline, turns a panic into a 500 and writes
+// route wraps the handlers of one path: it picks the handler by method, sets the deadline, turns a panic into a 500 and writes
 // the reply.
 func (h *handler) route(timeout time.Duration, methods map[string]handlerFunc) http.HandlerFunc {
 	allow := make([]string, 0, len(methods))
@@ -128,13 +147,6 @@ func (h *handler) route(timeout time.Duration, methods map[string]handlerFunc) h
 			}
 			writeProblem(w, p)
 		}
-		if p, ok := h.checkCaller(r); !ok {
-			if p.Status == http.StatusUnauthorized {
-				w.Header().Set("WWW-Authenticate", "Bearer")
-			}
-			fail(p)
-			return
-		}
 		if methods == nil {
 			fail(Problem{Status: http.StatusNotFound, Code: "no_route", Message: "no such route"})
 			return
@@ -161,9 +173,9 @@ func (h *handler) route(timeout time.Duration, methods map[string]handlerFunc) h
 	}
 }
 
-// checkCaller decides whether a request may use the API at all. It runs
-// before the route is looked at, so a caller without the token learns
-// nothing about what exists.
+// checkCaller decides whether a request may use the API at all. guard runs
+// it before the mux, so a caller without the token learns nothing about
+// what exists.
 func (h *handler) checkCaller(r *http.Request) (Problem, bool) {
 	if h.o.LoopbackOnly && !loopbackHostPort(r.Host) {
 		return Problem{Status: http.StatusForbidden, Code: "forbidden_host", Message: "the Host header does not name a loopback address"}, false
