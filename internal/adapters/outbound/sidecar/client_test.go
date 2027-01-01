@@ -69,6 +69,7 @@ type fake struct {
 	encode      http.HandlerFunc
 	missing     http.HandlerFunc
 	load        http.HandlerFunc
+	drop        http.HandlerFunc
 	generate    http.HandlerFunc
 	calls       atomic.Int64 // every call except fingerprint
 	mu          sync.Mutex
@@ -106,6 +107,7 @@ func (f *fake) start(t *testing.T, opts ...Option) *Client {
 	route(http.MethodPost, "/v1/encode", &f.encode)
 	route(http.MethodPost, "/v1/missing", &f.missing)
 	route(http.MethodPost, "/v1/load", &f.load)
+	route(http.MethodPost, "/v1/drop", &f.drop)
 	route(http.MethodPost, "/v1/generate", &f.generate)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"status":"ok"}`) })
 	srv := httptest.NewServer(mux)
@@ -283,6 +285,9 @@ func TestBadKeysNeverReachTheSidecar(t *testing.T) {
 		}
 		if err := c.Load(ctx, k, seg); err == nil {
 			t.Errorf("%s: load accepted", name)
+		}
+		if err := c.Drop(ctx, []domain.SegmentKey{testKey("ok", fp), k}); err == nil {
+			t.Errorf("%s: drop accepted", name)
 		}
 		if _, err := c.Generate(ctx, ports.GenerateRequest{Segments: []domain.SegmentKey{k}, Query: "q", MaxTokens: 4}); err == nil {
 			t.Errorf("%s: generate accepted", name)
@@ -470,6 +475,69 @@ func TestMissingRejectsBadReplies(t *testing.T) {
 		c := (&fake{missing: reply([]byte(body))}).start(t)
 		if got, err := c.Missing(ctx, keys); err == nil {
 			t.Errorf("%s: accepted, got %v", name, got)
+		}
+	}
+}
+
+func TestDrop(t *testing.T) {
+	fp := testFP()
+	keys := []domain.SegmentKey{
+		testKey("a", fp),
+		{ID: "../b\x00\xff", Seq: math.MaxUint64, Fingerprint: fp.Key()},
+	}
+	var got []domain.SegmentKey
+	var path, ctype string
+	f := &fake{drop: func(w http.ResponseWriter, r *http.Request) {
+		path, ctype = r.URL.String(), r.Header.Get("Content-Type")
+		var req struct {
+			Keys []json.RawMessage `json:"keys"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		for _, k := range req.Keys {
+			got = append(got, readKey(t, k))
+		}
+		io.WriteString(w, `{"dropped":1}`)
+	}}
+	c := f.start(t)
+	if err := c.Drop(ctx, keys); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, keys) {
+		t.Errorf("sidecar was asked to drop %+v", got)
+	}
+	if path != "/v1/drop" || ctype != "application/json" {
+		t.Errorf("path %q content type %q", path, ctype)
+	}
+	// nothing to drop: no call
+	before := f.calls.Load()
+	if err := c.Drop(ctx, nil); err != nil || f.calls.Load() != before {
+		t.Errorf("empty input: %v, calls %d", err, f.calls.Load()-before)
+	}
+	// a key the sidecar did not hold is not an error
+	c = (&fake{drop: reply([]byte(`{"dropped":0}`))}).start(t)
+	if err := c.Drop(ctx, keys); err != nil {
+		t.Errorf("nothing held: %v", err)
+	}
+}
+
+// A reply that is not the drop reply cannot be taken to mean the keys are
+// gone.
+func TestDropRejectsBadReplies(t *testing.T) {
+	keys := []domain.SegmentKey{testKey("a", testFP()), testKey("b", testFP())}
+	for name, body := range map[string]string{
+		"not json":   "nope",
+		"empty":      "",
+		"no field":   `{}`,
+		"null":       `{"dropped":null}`,
+		"negative":   `{"dropped":-1}`,
+		"too many":   `{"dropped":3}`,
+		"wrong type": `{"dropped":"2"}`,
+		"html":       "<html>ok</html>",
+		"oversized":  `{"dropped":` + strings.Repeat(" ", maxJSONResponse) + `1}`,
+	} {
+		c := (&fake{drop: reply([]byte(body))}).start(t)
+		if err := c.Drop(ctx, keys); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }
@@ -681,8 +749,9 @@ func TestStatusesMapToCoreErrors(t *testing.T) {
 	key := testKey("a", fp)
 	for _, tc := range cases {
 		h := sidecarError(tc.status, tc.code, "detail here")
-		c := (&fake{encode: h, missing: h, load: h, generate: h}).start(t)
+		c := (&fake{encode: h, missing: h, load: h, drop: h, generate: h}).start(t)
 		calls := map[string]func() error{
+			"drop":    func() error { return c.Drop(ctx, []domain.SegmentKey{key}) },
 			"encode":  func() error { _, err := c.Encode(ctx, key, "x"); return err },
 			"missing": func() error { _, err := c.Missing(ctx, []domain.SegmentKey{key}); return err },
 			"load":    func() error { return c.Load(ctx, key, testSegment(fp, 3, 1)) },
@@ -747,6 +816,7 @@ func allCalls(c *Client) map[string]func(context.Context) error {
 			return err
 		},
 		"load": func(ctx context.Context) error { return c.Load(ctx, key, testSegment(fp, 3, 1)) },
+		"drop": func(ctx context.Context) error { return c.Drop(ctx, []domain.SegmentKey{key}) },
 		"generate texts": func(ctx context.Context) error {
 			_, err := c.Generate(ctx, ports.GenerateRequest{Texts: []string{"a"}, Query: "q", MaxTokens: 4})
 			return err
@@ -793,7 +863,7 @@ func TestSlowSidecarTimesOut(t *testing.T) {
 	short := WithTimeouts(50*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
 	start := time.Now()
 	h := hang(t)
-	c := (&fake{fingerprint: h, missing: h, load: h, generate: h}).start(t, short)
+	c := (&fake{fingerprint: h, missing: h, load: h, drop: h, generate: h}).start(t, short)
 	for name, call := range allCalls(c) {
 		if name == "health" || name == "encode" {
 			continue
@@ -1031,14 +1101,14 @@ func TestRequestsCarryTheExactContentTypes(t *testing.T) {
 		note("")(w, r)
 		w.Write(frame(t, testSegment(testFP(), 3, 1), dtypeFloat32))
 	}
-	c := (&fake{encode: enc, missing: note(`{"missing":[]}`), load: note(`{}`), generate: note(genReply)}).start(t)
+	c := (&fake{encode: enc, missing: note(`{"missing":[]}`), load: note(`{}`), drop: note(`{"dropped":1}`), generate: note(genReply)}).start(t)
 	for name, call := range allCalls(c) {
 		if err := call(ctx); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	want := map[string]string{"/v1/encode": "application/json", "/v1/missing": "application/json",
-		"/v1/generate": "application/json", "/v1/load": "application/vnd.engram.load"}
+		"/v1/drop": "application/json", "/v1/generate": "application/json", "/v1/load": "application/vnd.engram.load"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v", got)
 	}
