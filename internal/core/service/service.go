@@ -14,6 +14,10 @@ import (
 // DefaultMaxTokens caps an answer when the request does not.
 const DefaultMaxTokens = 64
 
+// dropTimeout bounds the drop of an unstored segment, which runs without
+// the caller's deadline.
+const dropTimeout = 10 * time.Second
+
 // Service is the store. Record versions are immutable, and so is the
 // segment built for each one, so an update or delete never edits a segment:
 // it changes which segments a read composes.
@@ -350,15 +354,38 @@ func (s *Service) provide(ctx context.Context, key domain.SegmentKey, r domain.R
 	if err != nil {
 		return false, err
 	}
+	if err := s.keep(ctx, key, seg, fp); err != nil {
+		return false, s.forget(ctx, key, err)
+	}
+	return true, nil
+}
+
+// keep checks a segment the runtime just built and stores it.
+func (s *Service) keep(ctx context.Context, key domain.SegmentKey, seg domain.Segment, fp domain.Fingerprint) error {
 	if seg.Fingerprint != fp {
-		return false, domain.ErrFingerprint
+		return domain.ErrFingerprint
 	}
 	if err := seg.Validate(); err != nil {
-		return false, err
+		return err
 	}
-	blob, err = s.codec.Encode(seg)
+	blob, err := s.codec.Encode(seg)
 	if err != nil {
-		return false, err
+		return err
 	}
-	return true, s.segs.Put(ctx, key, blob)
+	return s.segs.Put(ctx, key, blob)
+}
+
+// forget makes the runtime drop a segment it built that was then not
+// stored, and returns cause. Left in the runtime's memory, the segment
+// would make the next read succeed without a stored copy, and the read
+// after an eviction fail again. The drop runs even if ctx is already
+// cancelled, since that is one of the ways storing fails. If the drop fails
+// the error carries both causes.
+func (s *Service) forget(ctx context.Context, key domain.SegmentKey, cause error) error {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dropTimeout)
+	defer cancel()
+	if err := s.rt.Drop(dctx, []domain.SegmentKey{key}); err != nil {
+		return fmt.Errorf("%w; and the runtime may still hold the unstored segment, dropping it failed: %w", cause, err)
+	}
+	return cause
 }
