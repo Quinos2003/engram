@@ -24,11 +24,15 @@ resampling contexts.
    of the top lexical match alone, with no segments in the context, scores
    100% at 20, 50 and 200 template records (216, 108 and 72 questions), by
    either scoring, with a first token in about 0.2 s whatever the store
-   size. The full text path is 88% at 200. The same holds for comparing two
+   size, excluding ranking, which is not timed anywhere in this study. The
+   full text path is 88% at 200. The same holds for comparing two
    records: the top two matches as text score 99% at 20 records and 97% at
    50, against 76% and 71% for the full text path and 80% and 76% for the
    best segment method. No cell in this study has segments ahead of
-   retrieve-and-read. The case left open for segments is a question that
+   retrieve-and-read except absent-record questions, where made-up-prefix
+   segments are 2 points ahead (140 of 144 say unknown, against 137 of 144
+   for the best match alone and 142 for text; 3 questions, within noise).
+   The case left open for segments is a question that
    needs many records at once; these models cannot answer that from text
    either (counting is 20%), so it is unmeasured. The ranker is perfect on
    this data (finding 6).
@@ -177,7 +181,8 @@ in points.
 | --- | --- | --- | --- | --- |
 | text | 100 [99, 100] | +95 | 621 / 5941 | |
 | plain segments | 5 [2, 8] | | 124 / 200 | |
-| **retrieve and read: text of the best lexical match, no segments** | 100 [100, 100] | +95 | 272 / 193 | none; no KV needed |
+| **retrieve and read: text of the best lexical match, no segments** | 100 [100, 100] | +95 | 272 / 193, excluding ranking | none; no KV needed |
+| retrieve and read: text of the best 3 lexical matches (72 q) | 100 [100, 100] | +94 | 318 / 227, excluding ranking | none; no KV needed |
 | prompt with cross-record attention masked (control) | 0 [0, 0] | -6 | | |
 | **1. order and layout** | | | | |
 | target record last (oracle) | 26 [19, 34] | +21 | as plain | none |
@@ -238,12 +243,21 @@ oracle order.
 | entity, 20 records (180 q) | 99 | 100 | 27 | 63 | 46 |
 | hard, 20 records (216 q) | 99 (92) | 100 | 5 | 85 | 95 |
 
+The short list uses a different sample of questions from Part 1 (the
+first 9 lookups of each context, and fewer contexts at 50 and 200), so
+text exact match at 200 records is 36 here and 45 in Part 1, and 81
+against 84 on unrelated records. Compare within a table, not across.
+
+With a perfect ranker the target is always inside the top 3, so "best 3
+matches as text" (100%, 72 of 72 at 20 template records) measures only
+whether two extra records dilute the answer. They do not.
+
 Comparing two records (chance 50), template records:
 
 | | text | best two matches, as text | plain segments | made-up | made-up + targets last |
 | --- | --- | --- | --- | --- | --- |
 | 20 records (288 q) | 76 [71, 81] | 99 [98, 100] | 48 | 78 [75, 82] | 80 [75, 85] |
-| 50 records (144 q) | 71 [65, 76] | 97 [93, 99] | 48 | 64 [58, 70] | 76 [69, 83] |
+| 50 records (144 q) | 71 [65, 76] | 97 [93, 99] (139 of 144, 96.5%) | 48 | 64 [58, 70] | 76 [69, 83] |
 
 With "unknown" allowed, 20 template records, record present / absent: text
 97 / 99, best match alone 100 / 95, plain segments 0 / 100, made-up 90 /
@@ -330,8 +344,10 @@ best match alone 95, made-up 56, target last 91.
 
 - **Retrieve and read.** One forward over k records and the question:
   about 0.2 s for the first token at any store size (193 ms measured at
-  200 records, 272 ms at 20; the difference is noise). Nothing but the
-  record text is stored. It needs a ranker.
+  200 records, 272 ms at 20; the difference is noise), excluding ranking.
+  Nothing but the record text is stored by the model side. It needs a
+  ranker, and a real one is an index or embeddings that cost time per read
+  and have to be kept up on every write; neither cost is measured here.
 - **Made-up records at write time.** Read time and bytes per record are
   those of plain segments. Writing costs the same forward per record with
   about 340 more tokens to attend to: 7.4 s against 5.7 s for 200 records.
@@ -364,7 +380,7 @@ This study's forward, 1.5B, fastest of 5 runs at 20 records and of 3 at
 | text | 621 ms | 5941 ms |
 | plain segments, held | 124 ms | 200 ms |
 | made-up prefix, held, any order | 147 to 163 ms | 170 to 182 ms |
-| best match alone, as text | 272 ms | 193 ms |
+| best match alone, as text, excluding ranking | 272 ms | 193 ms |
 
 The shipped sidecar, measured by the coordinator on main `f0d5298` with no
 other model process and the CPU about 30% idle: at 200 records 6,889 ms for
@@ -390,10 +406,11 @@ targets). 1.5B only.
 | after a delete: gives the deleted value (either wording) | 0 | 0 | 0 | 0 | 0 | 0 |
 | neighbour updated: target still right | 0 | 92 | 92 | 92 | 100 | 100 |
 | neighbour updated: target's answer changed | 22 | 2 | 0 | 0 | 0 | 0 |
-| neighbour deleted: target's answer changed | 30 | 2 | 0 | 10 | 0 | |
-| neighbour deleted: a right answer became wrong | 0 | 0 | 0 | 2 | 0 | |
+| neighbour deleted: target's answer changed | 12/40 | 1/40 | 0/40 | 4/40 | 0/40 | |
+| neighbour deleted: a right answer became wrong | 0/40 | 0/40 | 0/40 | 1/40 | 0/40 | |
 | neighbour changed or deleted: gives its old value | 0 | 0 | 0 | 0 | 0 | 0 |
 
+The last two delete rows are counts; the others are percent of 40 cases.
 "Lazy" re-encodes only the record that changed and leaves the records that
 were encoded after it stale; "eager" re-encodes those too. The made-up
 column is the first version of the prefix.
@@ -476,6 +493,8 @@ segments.
 - The sweep of all methods is 72 questions on 8 contexts; its intervals
   are about +/-10 points and the bootstrap over 8 contexts is approximate.
 - Timings are from a shared machine, CPU about half idle.
+- Ranking cost is not measured. Every retrieve-and-read and ordering time
+  here leaves it out.
 - Counting fails on the text path too, so the study says nothing about
   aggregation, which is the one place segments might still matter.
 - Greedy decoding, 10 new tokens at most, one wording per question type.
