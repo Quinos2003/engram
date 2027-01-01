@@ -988,6 +988,13 @@ def test_abandoned_encode_is_logged_at_debug_only(server, monkeypatch, caplog):
     assert missing(server, [key(server, "left")]) == [0]
 
 
+def test_expect_100_continue_with_an_unread_body_closes_the_connection(server):
+    reply = raw(server, get("/healthz", b"Expect: 100-continue\r\nContent-Length: 5\r\n"))
+    interim, _, final = reply.partition(b"\r\n\r\n")
+    assert interim == b"HTTP/1.1 100 Continue"
+    assert final.startswith(b"HTTP/1.1 200") and b"\r\nConnection: close\r\n" in final
+
+
 def raw(server, request: bytes) -> bytes:
     """Send bytes on one connection and read until the server closes it."""
     sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=30)
