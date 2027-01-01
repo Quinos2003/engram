@@ -20,6 +20,7 @@ type fakeRuntime struct {
 	held    map[domain.SegmentKey]string
 	encodes int
 	loads   int
+	drops   int // held segments Drop removed
 	// scale multiplies every tensor value. A large one makes values the
 	// f16 codec cannot hold.
 	scale float32
@@ -87,6 +88,18 @@ func (f *fakeRuntime) Load(_ context.Context, key domain.SegmentKey, seg domain.
 	return nil
 }
 
+func (f *fakeRuntime) Drop(_ context.Context, keys []domain.SegmentKey) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, k := range keys {
+		if _, ok := f.held[k]; ok {
+			f.drops++
+		}
+		delete(f.held, k)
+	}
+	return nil
+}
+
 func (f *fakeRuntime) Generate(_ context.Context, req ports.GenerateRequest) (ports.Generation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -121,11 +134,4 @@ func (f *fakeRuntime) counts() (encodes, loads int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.encodes, f.loads
-}
-
-// forget drops every held segment, as an eviction would.
-func (f *fakeRuntime) forget() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.held = map[domain.SegmentKey]string{}
 }

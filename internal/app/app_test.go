@@ -299,7 +299,7 @@ func TestHalfRangeIsReportedNotWorkedAround(t *testing.T) {
 		t.Fatalf("classified as %+v %v", p, ok)
 	}
 	for _, want := range []string{"f16", "ENGRAM_CODEC=f32", "ENGRAM_CODEC=q8", "was not stored", "did not fall back",
-		"may still hold the segment in memory", "evicted or the sidecar restarts", `mode "text"`} {
+		"told to drop it", "fails the same way every time", `mode "text"`} {
 		if !strings.Contains(p.Message, want) {
 			t.Errorf("message lacks %q: %s", want, p.Message)
 		}
@@ -307,11 +307,11 @@ func TestHalfRangeIsReportedNotWorkedAround(t *testing.T) {
 	if st, err := a.Stats(ctx); err != nil || st.SegmentBytes != 0 {
 		t.Fatalf("something was stored: %+v %v", st, err)
 	}
-	// The runtime kept the segment it built even though storing it failed,
-	// so an ask right after this one would find it held and succeed. Drop
-	// it, as an eviction or a sidecar restart would, to see the error again.
-	rt.forget()
-	// Over HTTP the caller gets the same message.
+	if strings.Contains(p.Message, "may still hold") {
+		t.Errorf("message still says the sidecar may hold the segment: %s", p.Message)
+	}
+	// The runtime was told to drop the segment it built, so the next ask
+	// does not find it held: over HTTP the caller gets the same message.
 	r := do(t, a, "POST", "/v1/ask", `{"query":"q"}`, apiToken)
 	if r.status != 500 || !strings.Contains(r.body, "codec_range") || !strings.Contains(r.body, "ENGRAM_CODEC=f32") {
 		t.Fatalf("%d %s", r.status, r.body)
@@ -331,6 +331,59 @@ func TestHalfRangeIsReportedNotWorkedAround(t *testing.T) {
 	mustPut(t, b, "x", "big values")
 	if ans := mustAsk(t, b, domain.AskRequest{}); ans.Text != "[big values] q" || ans.Rebuilt != 1 {
 		t.Fatalf("f32: %+v", ans)
+	}
+}
+
+// With the real f16 codec and a runtime that returns a value above the
+// largest half (65504), the segment cannot be stored. The runtime must not
+// keep it: two reads in a row fail identically, and neither is answered
+// from the runtime's memory.
+func TestReadThatCannotStoreItsSegmentFailsTheSameWayEveryTime(t *testing.T) {
+	ctx := context.Background()
+	cfg := testConfig(t)
+	cfg.Codec = config.CodecF16
+	rt := newFakeRuntime()
+	rt.scale = 1000 // 'b' is 98, so the segment holds 98000 > 65504
+	a := open(t, cfg, Options{Runtime: rt})
+	mustPut(t, a, "x", "big")
+
+	var first string
+	for read := 1; read <= 2; read++ {
+		ans, err := a.Store().Ask(ctx, domain.AskRequest{Query: "q"})
+		if !errors.Is(err, kvcodec.ErrHalfRange) {
+			t.Fatalf("read %d: got %+v, %v", read, ans, err)
+		}
+		if p, ok := Classify(err); !ok || p.Code != "codec_range" {
+			t.Fatalf("read %d: classified as %+v %v", read, p, ok)
+		}
+		if read == 1 {
+			first = err.Error()
+		} else if err.Error() != first {
+			t.Fatalf("read %d failed differently:\n%s\n%s", read, first, err)
+		}
+		rt.mu.Lock()
+		held, drops := len(rt.held), rt.drops
+		rt.mu.Unlock()
+		if held != 0 || drops != read {
+			t.Fatalf("read %d: runtime holds %d segments after %d drops", read, held, drops)
+		}
+		if encodes, loads := rt.counts(); encodes != read || loads != 0 {
+			t.Fatalf("read %d: %d encodes, %d loads", read, encodes, loads)
+		}
+		if st, err := a.Stats(ctx); err != nil || st.SegmentBytes != 0 {
+			t.Fatalf("read %d: something was stored: %+v %v", read, st, err)
+		}
+	}
+	// Over HTTP both reads are the same reply too.
+	r1 := do(t, a, "POST", "/v1/ask", `{"query":"q"}`, apiToken)
+	r2 := do(t, a, "POST", "/v1/ask", `{"query":"q"}`, apiToken)
+	if r1.status != 500 || !strings.Contains(r1.body, "codec_range") || r1.status != r2.status || r1.body != r2.body {
+		t.Fatalf("http replies differ or are not codec_range:\n%d %s\n%d %s", r1.status, r1.body, r2.status, r2.body)
+	}
+	// A value inside the range is stored and kept as before.
+	rt.scale = 1
+	if ans := mustAsk(t, a, domain.AskRequest{}); ans.Text != "[big] q" || ans.Rebuilt != 1 {
+		t.Fatalf("in range: %+v", ans)
 	}
 }
 

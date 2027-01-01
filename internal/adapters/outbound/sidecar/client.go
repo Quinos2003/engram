@@ -53,7 +53,7 @@ type Client struct {
 	base string
 	hc   *http.Client
 
-	shortTimeout     time.Duration // fingerprint, missing, health
+	shortTimeout     time.Duration // fingerprint, missing, drop, health
 	segmentTimeout   time.Duration // encode, load
 	generateTimeout  time.Duration
 	maxSegmentTokens int
@@ -80,7 +80,7 @@ func WithHTTPClient(hc *http.Client) Option { return func(c *Client) { c.hc = hc
 func WithToken(token string) Option { return func(c *Client) { c.token = token } }
 
 // WithTimeouts sets the limit for the short calls (fingerprint, missing,
-// health), for the calls that move one segment (encode, load) and for
+// drop, health), for the calls that move one segment (encode, load) and for
 // generate. Zero keeps the default.
 func WithTimeouts(short, segment, generate time.Duration) Option {
 	return func(c *Client) {
@@ -262,6 +262,13 @@ func (c *Client) Encode(ctx context.Context, key domain.SegmentKey, text string)
 	body, err := c.postJSON(ctx, "encode", "/v1/encode",
 		map[string]any{"key": toWire(key), "text": text, "dtype": dtype}, limit)
 	if err != nil {
+		var se *Error
+		var rej *domain.RejectedError
+		if !errors.As(err, &se) && !errors.As(err, &rej) && !errors.Is(err, ErrUnavailable) {
+			// The sidecar did not refuse the request, so it may have built
+			// and kept the segment even though no usable reply came back.
+			err = c.discard(ctx, key, err)
+		}
 		return domain.Segment{}, checkRejection(err, -1)
 	}
 	seg, err := readSegment(body, fp, c.maxSegmentTokens, prefix)
@@ -272,14 +279,26 @@ func (c *Client) Encode(ctx context.Context, key domain.SegmentKey, text string)
 		// compare.
 		fresh, freshPrefix, ferr := c.refresh(ctx)
 		if ferr != nil {
-			return domain.Segment{}, ferr
+			return domain.Segment{}, c.discard(ctx, key, ferr)
 		}
 		seg, err = readSegment(body, fresh, c.maxSegmentTokens, freshPrefix)
 	}
 	if err != nil {
-		return domain.Segment{}, fmt.Errorf("sidecar: encode: %w", err)
+		return domain.Segment{}, c.discard(ctx, key, fmt.Errorf("sidecar: encode: %w", err))
 	}
 	return seg, nil
+}
+
+// discard drops a segment the sidecar kept for an encode whose reply the
+// adapter could not return, and returns cause. The caller never got the
+// segment, so it cannot store it, and a held copy would be served anyway.
+// The drop runs even if ctx is cancelled; if it fails the error carries
+// both causes.
+func (c *Client) discard(ctx context.Context, key domain.SegmentKey, cause error) error {
+	if err := c.Drop(context.WithoutCancel(ctx), []domain.SegmentKey{key}); err != nil {
+		return fmt.Errorf("%w; and the sidecar may still hold the segment, dropping it failed: %w", cause, err)
+	}
+	return cause
 }
 
 // Missing returns the keys the sidecar does not hold, in input order.
@@ -316,6 +335,36 @@ func (c *Client) Missing(ctx context.Context, keys []domain.SegmentKey) ([]domai
 		out = append(out, keys[i])
 	}
 	return out, nil
+}
+
+// Drop makes the sidecar forget the keys. One it does not hold, or that
+// names another model, is not an error.
+func (c *Client) Drop(ctx context.Context, keys []domain.SegmentKey) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	wk := make([]wireKey, len(keys))
+	for i, k := range keys {
+		if err := checkKey(k); err != nil {
+			return err
+		}
+		wk[i] = toWire(k)
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.shortTimeout)
+	defer cancel()
+	body, err := c.postJSON(ctx, "drop", "/v1/drop", map[string]any{"keys": wk}, maxJSONResponse)
+	if err != nil {
+		return err
+	}
+	// A reply that is not the drop reply means something else answered, so
+	// the keys cannot be taken as gone.
+	var w struct {
+		Dropped *int `json:"dropped"`
+	}
+	if err := json.Unmarshal(body, &w); err != nil || w.Dropped == nil || *w.Dropped < 0 || *w.Dropped > len(keys) {
+		return errors.New("sidecar: drop: bad reply")
+	}
+	return nil
 }
 
 // Load hands the sidecar a stored segment to keep under key. A segment or

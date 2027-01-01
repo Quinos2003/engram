@@ -56,6 +56,10 @@ type Runtime interface {
 	// Load hands the runtime a stored segment. It must refuse one whose
 	// fingerprint is not its own with domain.ErrFingerprint.
 	Load(ctx context.Context, key domain.SegmentKey, seg domain.Segment) error
+	// Drop makes the runtime forget the keys, so a segment that was built
+	// but could not be stored is not served from its memory. A key it does
+	// not hold is not an error.
+	Drop(ctx context.Context, keys []domain.SegmentKey) error
 	// Generate answers the query from the context in order. It returns
 	// domain.ErrNotLoaded if a named segment was evicted, and
 	// domain.ErrContextSize if the context does not fit the model window.

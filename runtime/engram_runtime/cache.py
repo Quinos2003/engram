@@ -84,6 +84,18 @@ class SegmentCache:
                     self._items.move_to_end(k)
         return out
 
+    def drop(self, keys: list[Key]) -> int:
+        """Forget the keys and return how many were held. A key that is not
+        held is skipped; a generation already running keeps its tensors."""
+        n = 0
+        with self._lock:
+            for k in keys:
+                item = self._items.pop(k, None)
+                if item is not None:
+                    self.bytes -= item[1]
+                    n += 1
+        return n
+
     def get_all(self, keys: list[Key]) -> tuple[list[Segment], list[int]]:
         """The segments for keys, and the indexes of any that are not held.
         The lookup is one step, so the caller either gets every segment or

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -69,6 +70,7 @@ type fake struct {
 	encode      http.HandlerFunc
 	missing     http.HandlerFunc
 	load        http.HandlerFunc
+	drop        http.HandlerFunc
 	generate    http.HandlerFunc
 	calls       atomic.Int64 // every call except fingerprint
 	mu          sync.Mutex
@@ -106,6 +108,7 @@ func (f *fake) start(t *testing.T, opts ...Option) *Client {
 	route(http.MethodPost, "/v1/encode", &f.encode)
 	route(http.MethodPost, "/v1/missing", &f.missing)
 	route(http.MethodPost, "/v1/load", &f.load)
+	route(http.MethodPost, "/v1/drop", &f.drop)
 	route(http.MethodPost, "/v1/generate", &f.generate)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"status":"ok"}`) })
 	srv := httptest.NewServer(mux)
@@ -284,6 +287,9 @@ func TestBadKeysNeverReachTheSidecar(t *testing.T) {
 		if err := c.Load(ctx, k, seg); err == nil {
 			t.Errorf("%s: load accepted", name)
 		}
+		if err := c.Drop(ctx, []domain.SegmentKey{testKey("ok", fp), k}); err == nil {
+			t.Errorf("%s: drop accepted", name)
+		}
 		if _, err := c.Generate(ctx, ports.GenerateRequest{Segments: []domain.SegmentKey{k}, Query: "q", MaxTokens: 4}); err == nil {
 			t.Errorf("%s: generate accepted", name)
 		}
@@ -380,6 +386,201 @@ func TestEncodeRejectsMalformedFrames(t *testing.T) {
 	}
 }
 
+// dropNote is a drop endpoint that records the keys it was asked to forget.
+func dropNote(t *testing.T, got *[]domain.SegmentKey, mu *sync.Mutex) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Keys []json.RawMessage `json:"keys"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		for _, k := range req.Keys {
+			*got = append(*got, readKey(t, k))
+		}
+		mu.Unlock()
+		io.WriteString(w, `{"dropped":1}`)
+	}
+}
+
+// The sidecar keeps a segment before it replies. When the reply cannot be
+// returned to the caller, the caller cannot store the segment, so the
+// adapter must make the sidecar forget it.
+func TestEncodeDropsASegmentItCouldNotReturn(t *testing.T) {
+	fp := testFP()
+	key := testKey("a", fp)
+	good := frame(t, testSegment(fp, 3, 1), dtypeFloat32)
+	other := fp
+	other.Model = "other"
+	cases := map[string]struct {
+		encode http.HandlerFunc
+		opts   []Option
+		want   error
+	}{
+		"malformed frame":  {reply(good[:len(good)-1]), nil, ErrFrame},
+		"over the limit":   {reply(frame(t, testSegment(fp, 5, 1), dtypeFloat32)), []Option{WithMaxSegmentTokens(4)}, ErrTooLarge},
+		"another model":    {reply(frame(t, testSegment(other, 3, 1), dtypeFloat32)), nil, domain.ErrFingerprint},
+		"no reply in time": {nil, []Option{WithTimeouts(0, 50*time.Millisecond, 0)}, context.DeadlineExceeded},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var dropped []domain.SegmentKey
+			var mu sync.Mutex
+			if tc.encode == nil {
+				tc.encode = hang(t)
+			}
+			c := (&fake{encode: tc.encode, drop: dropNote(t, &dropped, &mu)}).start(t, tc.opts...)
+			_, err := c.Encode(ctx, key, "x")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "may still hold") {
+				t.Errorf("a drop that worked is reported as failed: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !reflect.DeepEqual(dropped, []domain.SegmentKey{key}) {
+				t.Errorf("dropped %v, want %v", dropped, key)
+			}
+		})
+	}
+}
+
+func TestEncodeReportsADropThatFailed(t *testing.T) {
+	good := frame(t, testSegment(testFP(), 3, 1), dtypeFloat32)
+	c := (&fake{encode: reply(good[:20]), drop: sidecarError(500, "internal", "drop broke")}).start(t)
+	_, err := c.Encode(ctx, testKey("a", testFP()), "x")
+	var se *Error
+	if !errors.Is(err, ErrFrame) || !errors.As(err, &se) || se.Status != 500 || !strings.Contains(err.Error(), "may still hold") {
+		t.Fatalf("got %v, want the frame error and the drop error", err)
+	}
+}
+
+// A request the sidecar refused, or that never reached it, left nothing
+// behind, so there is nothing to drop.
+func TestEncodeThatWasRefusedDropsNothing(t *testing.T) {
+	key := testKey("a", testFP())
+	refusals := map[string]http.HandlerFunc{
+		"bad request": sidecarError(400, "bad_request", "no"),
+		"mismatch":    sidecarError(409, "fingerprint_mismatch", "no"),
+		"too large":   sidecarError(413, "too_large", "no"),
+		"internal":    sidecarError(500, "internal", "no"),
+		"rejected": func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotAcceptable)
+			io.WriteString(w, `{"error":{"code":"text_rejected","message":"no","rejected":[{"index":-1,"reason":"control_token"}]}}`)
+		},
+	}
+	for name, h := range refusals {
+		var drops atomic.Int64
+		f := &fake{encode: h, drop: func(w http.ResponseWriter, _ *http.Request) {
+			drops.Add(1)
+			io.WriteString(w, `{"dropped":0}`)
+		}}
+		if _, err := f.start(t).Encode(ctx, key, "x"); err == nil {
+			t.Errorf("%s: encode succeeded", name)
+		}
+		if n := drops.Load(); n != 0 {
+			t.Errorf("%s: dropped %d times", name, n)
+		}
+	}
+}
+
+// The sidecar answered the encode with a segment of another fingerprint, so
+// the adapter asks for the fingerprint again. If that fails, the segment
+// was still built and kept, and nothing of it reaches the caller.
+func TestEncodeDropsWhenTheFingerprintRefreshFails(t *testing.T) {
+	fp := testFP()
+	key := testKey("a", fp)
+	other := fp
+	other.Model = "other"
+	var dropped []domain.SegmentKey
+	var mu sync.Mutex
+	f := &fake{encode: reply(frame(t, testSegment(other, 3, 1), dtypeFloat32)), drop: dropNote(t, &dropped, &mu)}
+	c := f.start(t)
+	if _, err := c.Fingerprint(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.fingerprint = sidecarError(500, "internal", "fingerprint broke")
+	f.mu.Unlock()
+	_, err := c.Encode(ctx, key, "x")
+	var se *Error
+	if !errors.As(err, &se) || se.Status != 500 || !strings.Contains(se.Message, "fingerprint broke") {
+		t.Fatalf("got %v, want the refresh failure", err)
+	}
+	if strings.Contains(err.Error(), "may still hold") {
+		t.Errorf("a drop that worked is reported as failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(dropped, []domain.SegmentKey{key}) {
+		t.Errorf("dropped %v, want %v", dropped, key)
+	}
+}
+
+// refuseDial fails every request to one path the way a dial to a sidecar
+// that is not running fails, and records every path asked for.
+type refuseDial struct {
+	path string
+	mu   sync.Mutex
+	seen []string
+}
+
+func (r *refuseDial) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	r.seen = append(r.seen, req.URL.Path)
+	r.mu.Unlock()
+	if req.URL.Path == r.path {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// An encode that never reached the sidecar left nothing there. A drop
+// would only fail the same way and bury the real error.
+func TestEncodeThatCouldNotDialDropsNothing(t *testing.T) {
+	rt := &refuseDial{path: "/v1/encode"}
+	c := (&fake{}).start(t, WithHTTPClient(&http.Client{Transport: rt}))
+	if _, err := c.Fingerprint(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Encode(ctx, testKey("a", testFP()), "x")
+	if !errors.Is(err, ErrUnavailable) || strings.Contains(err.Error(), "may still hold") {
+		t.Fatalf("got %v, want only ErrUnavailable", err)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if !reflect.DeepEqual(rt.seen, []string{"/v1/fingerprint", "/v1/encode"}) {
+		t.Errorf("requests were %v, want no drop", rt.seen)
+	}
+}
+
+// A caller that gives up mid-encode still has the segment dropped: the drop
+// does not run under the cancelled context.
+func TestCancelledEncodeStillDrops(t *testing.T) {
+	key := testKey("a", testFP())
+	started := make(chan struct{})
+	var dropped []domain.SegmentKey
+	var mu sync.Mutex
+	f := &fake{drop: dropNote(t, &dropped, &mu)}
+	f.encode = func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		close(started)
+		<-r.Context().Done()
+	}
+	c := f.start(t)
+	cctx, cancel := context.WithCancel(ctx)
+	go func() { <-started; cancel() }()
+	_, err := c.Encode(cctx, key, "x")
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "may still hold") {
+		t.Fatalf("got %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(dropped, []domain.SegmentKey{key}) {
+		t.Errorf("dropped %v", dropped)
+	}
+}
+
 func TestEncodeBoundsTheReply(t *testing.T) {
 	key := testKey("a", testFP())
 	// 5 tokens when the adapter allows 4
@@ -470,6 +671,69 @@ func TestMissingRejectsBadReplies(t *testing.T) {
 		c := (&fake{missing: reply([]byte(body))}).start(t)
 		if got, err := c.Missing(ctx, keys); err == nil {
 			t.Errorf("%s: accepted, got %v", name, got)
+		}
+	}
+}
+
+func TestDrop(t *testing.T) {
+	fp := testFP()
+	keys := []domain.SegmentKey{
+		testKey("a", fp),
+		{ID: "../b\x00\xff", Seq: math.MaxUint64, Fingerprint: fp.Key()},
+	}
+	var got []domain.SegmentKey
+	var path, ctype string
+	f := &fake{drop: func(w http.ResponseWriter, r *http.Request) {
+		path, ctype = r.URL.String(), r.Header.Get("Content-Type")
+		var req struct {
+			Keys []json.RawMessage `json:"keys"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		for _, k := range req.Keys {
+			got = append(got, readKey(t, k))
+		}
+		io.WriteString(w, `{"dropped":1}`)
+	}}
+	c := f.start(t)
+	if err := c.Drop(ctx, keys); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, keys) {
+		t.Errorf("sidecar was asked to drop %+v", got)
+	}
+	if path != "/v1/drop" || ctype != "application/json" {
+		t.Errorf("path %q content type %q", path, ctype)
+	}
+	// nothing to drop: no call
+	before := f.calls.Load()
+	if err := c.Drop(ctx, nil); err != nil || f.calls.Load() != before {
+		t.Errorf("empty input: %v, calls %d", err, f.calls.Load()-before)
+	}
+	// a key the sidecar did not hold is not an error
+	c = (&fake{drop: reply([]byte(`{"dropped":0}`))}).start(t)
+	if err := c.Drop(ctx, keys); err != nil {
+		t.Errorf("nothing held: %v", err)
+	}
+}
+
+// A reply that is not the drop reply cannot be taken to mean the keys are
+// gone.
+func TestDropRejectsBadReplies(t *testing.T) {
+	keys := []domain.SegmentKey{testKey("a", testFP()), testKey("b", testFP())}
+	for name, body := range map[string]string{
+		"not json":   "nope",
+		"empty":      "",
+		"no field":   `{}`,
+		"null":       `{"dropped":null}`,
+		"negative":   `{"dropped":-1}`,
+		"too many":   `{"dropped":3}`,
+		"wrong type": `{"dropped":"2"}`,
+		"html":       "<html>ok</html>",
+		"oversized":  `{"dropped":` + strings.Repeat(" ", maxJSONResponse) + `1}`,
+	} {
+		c := (&fake{drop: reply([]byte(body))}).start(t)
+		if err := c.Drop(ctx, keys); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }
@@ -681,8 +945,9 @@ func TestStatusesMapToCoreErrors(t *testing.T) {
 	key := testKey("a", fp)
 	for _, tc := range cases {
 		h := sidecarError(tc.status, tc.code, "detail here")
-		c := (&fake{encode: h, missing: h, load: h, generate: h}).start(t)
+		c := (&fake{encode: h, missing: h, load: h, drop: h, generate: h}).start(t)
 		calls := map[string]func() error{
+			"drop":    func() error { return c.Drop(ctx, []domain.SegmentKey{key}) },
 			"encode":  func() error { _, err := c.Encode(ctx, key, "x"); return err },
 			"missing": func() error { _, err := c.Missing(ctx, []domain.SegmentKey{key}); return err },
 			"load":    func() error { return c.Load(ctx, key, testSegment(fp, 3, 1)) },
@@ -747,6 +1012,7 @@ func allCalls(c *Client) map[string]func(context.Context) error {
 			return err
 		},
 		"load": func(ctx context.Context) error { return c.Load(ctx, key, testSegment(fp, 3, 1)) },
+		"drop": func(ctx context.Context) error { return c.Drop(ctx, []domain.SegmentKey{key}) },
 		"generate texts": func(ctx context.Context) error {
 			_, err := c.Generate(ctx, ports.GenerateRequest{Texts: []string{"a"}, Query: "q", MaxTokens: 4})
 			return err
@@ -793,7 +1059,7 @@ func TestSlowSidecarTimesOut(t *testing.T) {
 	short := WithTimeouts(50*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
 	start := time.Now()
 	h := hang(t)
-	c := (&fake{fingerprint: h, missing: h, load: h, generate: h}).start(t, short)
+	c := (&fake{fingerprint: h, missing: h, load: h, drop: h, generate: h}).start(t, short)
 	for name, call := range allCalls(c) {
 		if name == "health" || name == "encode" {
 			continue
@@ -1031,14 +1297,14 @@ func TestRequestsCarryTheExactContentTypes(t *testing.T) {
 		note("")(w, r)
 		w.Write(frame(t, testSegment(testFP(), 3, 1), dtypeFloat32))
 	}
-	c := (&fake{encode: enc, missing: note(`{"missing":[]}`), load: note(`{}`), generate: note(genReply)}).start(t)
+	c := (&fake{encode: enc, missing: note(`{"missing":[]}`), load: note(`{}`), drop: note(`{"dropped":1}`), generate: note(genReply)}).start(t)
 	for name, call := range allCalls(c) {
 		if err := call(ctx); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	want := map[string]string{"/v1/encode": "application/json", "/v1/missing": "application/json",
-		"/v1/generate": "application/json", "/v1/load": "application/vnd.engram.load"}
+		"/v1/drop": "application/json", "/v1/generate": "application/json", "/v1/load": "application/vnd.engram.load"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v", got)
 	}

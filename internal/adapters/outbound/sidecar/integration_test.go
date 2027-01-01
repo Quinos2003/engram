@@ -238,4 +238,23 @@ func TestRealSidecarEncodeLoadGenerate(t *testing.T) {
 	if _, err := c.Generate(ctx, ports.GenerateRequest{Segments: big, Query: q, MaxTokens: 12}); !errors.Is(err, domain.ErrContextSize) {
 		t.Errorf("oversized context: got %v, want ErrContextSize", err)
 	}
+
+	// A dropped key is gone: it is reported missing and cannot be generated
+	// from, and dropping it again or dropping a key never held is fine.
+	never := domain.SegmentKey{ID: "never held", Seq: 1, Fingerprint: fp.Key()}
+	for pass := 0; pass < 2; pass++ {
+		if err := c.Drop(ctx, []domain.SegmentKey{keys[0], never}); err != nil {
+			t.Fatalf("drop, pass %d: %v", pass, err)
+		}
+	}
+	if miss, err := c.Missing(ctx, keys); err != nil || len(miss) != 1 || miss[0] != keys[0] {
+		t.Fatalf("after drop: missing %v, %v", miss, err)
+	}
+	if _, err := c.Generate(ctx, ports.GenerateRequest{Segments: keys, Query: q, MaxTokens: 12}); !errors.Is(err, domain.ErrNotLoaded) {
+		t.Fatalf("dropped key: got %v, want ErrNotLoaded", err)
+	}
+	// The other segments were not touched.
+	if _, err := c.Generate(ctx, ports.GenerateRequest{Segments: again9, Query: q, MaxTokens: 12}); err != nil {
+		t.Fatalf("keys that were not dropped: %v", err)
+	}
 }

@@ -5,6 +5,7 @@
     POST /v1/encode     JSON {"key", "text"}        -> one segment frame, kept under key
     POST /v1/missing    JSON {"keys"}               -> JSON {"missing": [indexes]}
     POST /v1/load       load envelope + one frame   -> JSON, segment kept under key
+    POST /v1/drop       JSON {"keys"}               -> JSON {"dropped": n}, keys forgotten
     POST /v1/generate   JSON {"segments" | "texts"} -> JSON
 
 Every request needs `Authorization: Bearer <token>`, must not carry an
@@ -22,11 +23,13 @@ import base64
 import binascii
 import hmac
 import json
+import logging
 import os
 import select
 import socket
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import wire
@@ -50,6 +53,12 @@ TOKEN_ENV = "ENGRAM_SIDECAR_TOKEN"
 INSECURE_ENV = "ENGRAM_INSECURE_NO_TOKEN"
 _LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 _STATUS = {"too_large": 413, "fingerprint_mismatch": 409}
+
+# What the sidecar says about its own faults. A line names the method, the
+# route, a status and an exception type, and a fault adds the stack. It never
+# holds a header, a token, a request body, record text, a key or an
+# exception's message, since a message can quote any of those.
+log = logging.getLogger(__name__)
 
 
 def parse_key(obj):
@@ -97,20 +106,34 @@ class Handler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
     def _send(self, status: int, body: bytes, ctype: str) -> None:
+        self._status = status
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        if status >= 400:
-            # the body may be unread, so the connection cannot be reused
+        # An unread request body would be parsed as the next request on a
+        # kept-alive connection. That is any early error, and also a reply to
+        # a request whose body the handler never asked for, such as a GET
+        # that carries one.
+        close = status >= 400 or self._unread_body()
+        if close:
             self.send_header("Connection", "close")
             self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
-        if status >= 400:
+        if close:
             self._drain()
 
+    def _unread_body(self) -> bool:
+        """True when the request says it has a body and it was not read."""
+        if getattr(self, "_body_read", False):
+            return False
+        if self.headers.get("Transfer-Encoding"):
+            return True
+        raw = self.headers.get("Content-Length")
+        return raw is not None and raw.strip() != "0"
+
     def _drain(self) -> None:
-        """After an early error, take in a small unread body so the client
+        """After a reply that closes, take in a small unread body so the client
         finishes sending and reads the reply instead of hitting a reset. A
         large body is left unread and the connection just closes."""
         if getattr(self, "_body_read", False):
@@ -171,7 +194,12 @@ class Handler(BaseHTTPRequestHandler):
         return buf
 
     def _gone(self) -> bool:
-        """True when the client has closed the connection."""
+        """True when the client has closed the connection.
+
+        A peer that closed only its write side and is still reading looks
+        the same from here, so it counts as gone too. That is right for the
+        Go adapter, which never half-closes, and wrong for a client that
+        sends a request and shuts down its write side, as `nc` does."""
         try:
             ready, _, _ = select.select([self.connection], [], [], 0)
             if not ready:
@@ -181,6 +209,30 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
     def _route(self, routes) -> None:
+        """Answer one request. Nothing leaves this method: a reply that
+        cannot be written, because the client has gone, closes the
+        connection. That includes the error replies written by _dispatch's
+        own handlers, which its try cannot cover."""
+        self._status = None  # the status of the reply, once one is being written
+        self._known = self.path in routes
+        try:
+            self._dispatch(routes)
+        except OSError as e:  # broken pipe, reset, timeout
+            self._closed(e)
+
+    def _where(self) -> str:
+        """Method and route for a log line. A path that is not a route is
+        the client's own text, so it is not repeated."""
+        return f"{self.command} {self.path if self._known else '(no such route)'}"
+
+    def _closed(self, e: BaseException) -> None:
+        """Close the connection: the client went away or a reply could not
+        be written."""
+        self.close_connection = True
+        log.debug("%s: connection closed, status %s, %s",
+                  self._where(), self._status or "not sent", type(e).__name__)
+
+    def _dispatch(self, routes) -> None:
         self._body_read = False
         try:
             self._guard()
@@ -196,11 +248,15 @@ class Handler(BaseHTTPRequestHandler):
             self._error(e.status, e.code, str(e))
         except wire.WireError as e:
             self._error(_STATUS.get(e.code, 400), e.code, str(e))
-        except Cancelled:
-            self.close_connection = True
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            self.close_connection = True
+        except Cancelled as e:
+            self._closed(e)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError) as e:
+            self._closed(e)
         except Exception as e:  # noqa: BLE001 - last resort, keep the server up
+            # the stack without the exception's message, which could quote
+            # the request
+            log.error("%s: status 500, %s\n%s", self._where(), type(e).__name__,
+                      "".join(traceback.format_tb(e.__traceback__)).rstrip())
             self._error(500, "internal", f"{type(e).__name__}: {e}")
 
     def do_GET(self):
@@ -208,7 +264,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._route({"/v1/encode": self._encode, "/v1/missing": self._missing,
-                     "/v1/load": self._load, "/v1/generate": self._generate})
+                     "/v1/load": self._load, "/v1/drop": self._drop,
+                     "/v1/generate": self._generate})
 
     # endpoints
 
@@ -247,7 +304,19 @@ class Handler(BaseHTTPRequestHandler):
             # keep what the caller will store, so a later load of the stored
             # copy and this one are the same segment
             seg, _ = wire.decode_segment(frame, 0, srv.engine.shape, seg.tokens)
+        if self._gone():
+            # The caller gave up while the model ran. It will never store
+            # this segment, and may already have asked for the key to be
+            # dropped, so it is not kept.
+            raise Cancelled()
         srv.cache.put(key, seg)
+        if self._gone():
+            # The caller went away after the check above. Its drop, sent on
+            # another connection, may have run before the put and removed
+            # nothing. Its close was sent before that drop, so it is seen
+            # here, and the segment is taken out again.
+            srv.cache.drop([key])
+            raise Cancelled()
         self._send(200, frame, SEGMENT_TYPE)
 
     def _missing(self):
@@ -259,6 +328,18 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError("too_large", f"over {srv.engine.limits.max_records} keys", 413)
         parsed = [parse_key(k) for k in keys]
         self._json(200, {"missing": srv.cache.missing(parsed)})
+
+    def _drop(self):
+        """Forget the named keys. One that is not held, or that names another
+        model, is not an error: the caller only needs it gone."""
+        srv = self.server
+        keys = self._json_body().get("keys")
+        if not isinstance(keys, list):
+            raise RequestError("bad_request", "keys must be a list")
+        if len(keys) > srv.engine.limits.max_records:
+            raise RequestError("too_large", f"over {srv.engine.limits.max_records} keys", 413)
+        parsed = [parse_key(k) for k in keys]  # all checked before any is dropped
+        self._json(200, {"dropped": srv.cache.drop(parsed)})
 
     def _load(self):
         srv = self.server
@@ -398,6 +479,13 @@ def main() -> None:
     limits.max_record_tokens = env_int("ENGRAM_MAX_RECORD_TOKENS", limits.max_record_tokens)
     limits.max_context_tokens = env_int("ENGRAM_MAX_CONTEXT_TOKENS", limits.max_context_tokens)
     limits.max_new_tokens = env_int("ENGRAM_MAX_NEW_TOKENS", limits.max_new_tokens)
+    verbose = os.environ.get("ENGRAM_VERBOSE") == "1"
+    # faults always reach stderr; the debug lines only when asked for, and
+    # only this package's, not every library's
+    logging.basicConfig(level=logging.WARNING,
+                        format="engram-runtime: %(levelname)s %(message)s")
+    if verbose:
+        logging.getLogger(__package__).setLevel(logging.DEBUG)
     name = os.environ.get("ENGRAM_MODEL") or DEFAULT_MODEL
     engine = Engine(name, limits, allow_download=os.environ.get("ENGRAM_ALLOW_DOWNLOAD") == "1")
     server = Server(
@@ -408,7 +496,7 @@ def main() -> None:
         port=env_int("ENGRAM_PORT", DEFAULT_PORT),
         cache_bytes=env_int("ENGRAM_CACHE_BYTES", DEFAULT_CACHE_BYTES),
         hold_seconds=env_int("ENGRAM_HOLD_SECONDS", DEFAULT_HOLD_SECONDS),
-        verbose=os.environ.get("ENGRAM_VERBOSE") == "1",
+        verbose=verbose,
     )
     host, port = server.server_address[:2]
     print(f"engram-runtime: {name} on http://{host}:{port} key {engine.key.hex()} "

@@ -51,7 +51,7 @@ it with `sidecar.WithToken(...)`.
 | `ENGRAM_SIDECAR_TOKEN` | none, required | bearer token every request must carry |
 | `ENGRAM_MAX_CONNECTIONS` | `16` | open connections; more get 503 |
 | `ENGRAM_ALLOW_DOWNLOAD` | unset | `1` lets the model be downloaded; otherwise only the local cache is used |
-| `ENGRAM_VERBOSE` | unset | `1` logs each request |
+| `ENGRAM_VERBOSE` | unset | `1` logs each request, and each connection closed because the client went away or a reply could not be written |
 
 The model runs on CPU in float32.
 
@@ -88,14 +88,23 @@ running generation.
 | --- | --- | --- |
 | `GET /healthz` | | `{"status","model","cache":{segments,bytes,max_bytes,evictions}}` |
 | `GET /v1/fingerprint` | | `{"model","revision","tokenizer","prefix","dtype","positions","layers","kv_heads","head_dim","key","prefix_tokens"}` |
-| `POST /v1/encode` | JSON `{"key", "text", "dtype"?}` | one segment frame; the segment is kept under `key` |
+| `POST /v1/encode` | JSON `{"key", "text", "dtype"?}` | one segment frame; the segment is kept under `key`, unless the caller has gone away |
 | `POST /v1/missing` | JSON `{"keys": [key...]}` | `{"missing": [indexes into keys, ascending]}` |
 | `POST /v1/load` | load envelope (below) | `{"held": true, "bytes", "tokens"}` |
+| `POST /v1/drop` | JSON `{"keys": [key...]}` | `{"dropped": how many of the keys were held}`; those keys are forgotten |
 | `POST /v1/generate` | JSON `{"query", "max_tokens", "segments": [key...]}` or `{"query", "max_tokens", "texts": [...]}` | `{"text","context_tokens","new_tokens","first_token_ns","total_ns","compose_ns","queue_ns","mode"}` |
 
 A key is `{"id": base64 of the record id bytes, "seq": unsigned 64-bit
 integer, "fingerprint": 64 hex digits}`. The id is 1 to 1024 bytes chosen by
 the caller. The sidecar only compares it; it is never part of a path or URL.
+
+`drop` forgets the named keys. A key that is not held, or that names another
+model, is not an error and counts as zero. Every key is checked before any
+is dropped, so a request with one malformed key drops nothing. The store
+calls it when it could not store a segment that `encode` had just built and
+kept, so that a segment with no stored copy is never served from memory; the
+Go adapter also calls it when an encode reply could not be read back. A
+generation already running keeps the tensors it took.
 
 `generate` takes `segments` or `texts`, never both. Decoding is greedy and
 stops at `<|im_end|>`, end of text or `max_tokens`. `first_token_ns` runs from
@@ -274,10 +283,22 @@ the benchmark work has to measure next; nothing here fixes it.
 
 - One forward pass at a time. Requests queue on a lock.
 - Cancelling a request stops generation between decode steps, not inside one.
-- An early error reply reads up to 1 MiB of an unread body so the client
-  sees the reply. Past that the connection closes unread, and a client still
-  sending may see a reset instead of the status. The Go adapter checks sizes
-  before it sends.
+- A reply to a request whose body was not read carries `Connection: close`
+  and the connection is closed, so the unread bytes cannot be taken as the
+  next request. That is every error reply, and also a 200 to a request that
+  carries a body its route does not read, such as a `GET` with a
+  `Content-Length`. Such a reply reads up to 1 MiB of the unread body so the
+  client sees the reply. Past that the connection closes unread, and a
+  client still sending may see a reset instead of the status. The Go adapter
+  checks sizes before it sends.
+- `encode` does not keep its segment when the caller has closed the
+  connection by the time the model is done, since that caller can no longer
+  store it. It checks before it keeps the segment and again after, and
+  takes the segment out if the caller left in between. A caller that only
+  closed its write side and is still reading counts as gone.
+- If engram dies between an encode and the drop that should follow it, the
+  sidecar keeps one segment the store never received until it is evicted.
+  There is no expiry for such segments.
 - The hold window narrows the gap between `missing` and `generate` but does
   not close it; the store retries once on 410.
 - The cache is in memory only. After a restart everything is missing and the
