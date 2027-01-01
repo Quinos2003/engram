@@ -706,25 +706,43 @@ def test_cache_too_small_for_one_record_refuses_to_start(engine):
         Server(engine, port=0, token=TOKEN, cache_bytes=1024)
 
 
-def test_generation_stops_when_the_client_goes_away(server):
+def test_generation_stops_when_the_client_goes_away(server, monkeypatch):
+    """Once the client closes, generation stops within a few decode steps,
+    far short of max_tokens. Steps are counted, so the result does not depend
+    on how fast the machine is; the timeouts only bound a hung test."""
+    max_tokens, slack = 400, 3
+    steps = []  # one entry per forward pass, appended by the model thread
+    real = server.engine._forward
+
+    def counted(*args, **kwargs):
+        steps.append(None)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(server.engine, "_forward", counted)
     body = json.dumps({"query": "Count from 1 to 400, one number per line.",
-                       "max_tokens": 400, "texts": []}).encode()
+                       "max_tokens": max_tokens, "texts": []}).encode()
     sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
-    sock.sendall(
-        b"POST /v1/generate HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "
-        + TOKEN.encode() + b"\r\nContent-Type: application/json\r\n"
-        + b"Content-Length: %d\r\n\r\n" % len(body) + body)
-    deadline = time.monotonic() + 10
-    while not server.model_lock.locked() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert server.model_lock.locked(), "generation never started"
-    sock.close()
-    # 400 tokens take far longer than this; the lock frees once the server
-    # sees the closed socket between two decode steps
-    deadline = time.monotonic() + 5
+    try:
+        sock.sendall(
+            b"POST /v1/generate HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "
+            + TOKEN.encode() + b"\r\nContent-Type: application/json\r\n"
+            + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        deadline = time.monotonic() + 600
+        while len(steps) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(steps) >= 3, "generation never got going"
+        assert server.model_lock.locked()
+    finally:
+        sock.close()
+    at_close = len(steps)
+    deadline = time.monotonic() + 600
     while server.model_lock.locked() and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert not server.model_lock.locked()
+    assert not server.model_lock.locked(), "generation did not stop"
+    # the step that was running may finish, and the close may take a step to
+    # be seen; nothing like the remaining tokens is generated
+    assert len(steps) - at_close <= slack
+    assert len(steps) < max_tokens
 
 
 def test_encode_keeps_nothing_for_a_caller_that_went_away(server, monkeypatch):
