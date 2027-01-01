@@ -118,7 +118,8 @@ var otherVars = map[string]bool{
 	"ENGRAM_HOLD_SECONDS": true, "ENGRAM_MAX_CONTEXT_TOKENS": true,
 	"ENGRAM_MAX_NEW_TOKENS": true, "ENGRAM_ALLOW_DOWNLOAD": true,
 	"ENGRAM_VERBOSE": true, "ENGRAM_TEST_MODEL": true,
-	"ENGRAM_E2E": true, "ENGRAM_E2E_PYTHON": true,
+	"ENGRAM_INSECURE_NO_TOKEN": true,
+	"ENGRAM_E2E":               true, "ENGRAM_E2E_PYTHON": true,
 }
 
 // FromEnv builds a Config from environment entries in "NAME=value" form, as
