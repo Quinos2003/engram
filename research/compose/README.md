@@ -554,7 +554,7 @@ Option:
   shape, with names that cannot collide with real subjects, composed with
   the ranker's top 3 last. Their one measured advantage is at small sets
   with an unreliable ranker: at 20 records they hold 93 to 98% whatever
-  the ranker does, at the first-token time of segments (about 0.15 s
+  the ranker does (86 to 95% in the harder cell), at the first-token time of segments (about 0.15 s
   against 0.6 s for full text), where top 3 as text drops to 81%. Top 5 as
   text and full text are still ahead there. At 50 and 200 records they are
   behind top 3 as text under every ranker tested (84 to 94% and 56 to 74%
