@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -142,4 +143,66 @@ func postAsk(ln net.Listener) (*http.Response, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+testToken)
 	return http.DefaultClient.Do(req)
+}
+
+func TestInflightDrainWaitsForHandlersAndRefusesNewOnes(t *testing.T) {
+	f := newInflight()
+	if !f.enter() || !f.enter() {
+		t.Fatal("enter refused before drain")
+	}
+	idle := f.drain()
+	if f.enter() {
+		t.Fatal("a handler started after drain")
+	}
+	select {
+	case <-idle:
+		t.Fatal("idle with two handlers running")
+	default:
+	}
+	f.leave()
+	select {
+	case <-idle:
+		t.Fatal("idle with one handler running")
+	default:
+	}
+	f.leave()
+	select {
+	case <-idle:
+	case <-time.After(time.Second):
+		t.Fatal("not idle after the last handler left")
+	}
+	<-f.drain() // a second drain returns the same closed channel
+
+	select {
+	case <-newInflight().drain():
+	case <-time.After(time.Second):
+		t.Fatal("draining with nothing running did not finish")
+	}
+}
+
+// Handlers entering and leaving while drain runs must not race: run with
+// -race.
+func TestInflightUnderConcurrentEnterAndDrain(t *testing.T) {
+	for round := 0; round < 200; round++ {
+		f := newInflight()
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := 0; j < 20; j++ {
+					if f.enter() {
+						f.leave()
+					}
+				}
+			}()
+		}
+		idle := f.drain()
+		wg.Wait()
+		select {
+		case <-idle:
+		case <-time.After(5 * time.Second):
+			t.Fatal("never idle")
+		}
+	}
 }
