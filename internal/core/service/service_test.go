@@ -86,12 +86,20 @@ type fakeRT struct {
 	evict   int // drop everything before this many generates
 	genErr  error
 	gens    int
-	stray   bool // Missing also reports a key nobody asked for
+	stray   bool   // Missing also reports a key nobody asked for
+	refuse  string // any text containing this is rejected
 	badSeg  bool
+
+	drops      []domain.SegmentKey // every key Drop was asked to forget
+	dropErr    error               // Drop fails with this and forgets nothing
+	dropCtxErr error               // the state of the context the last Drop was given
 }
 
 func (f *fakeRT) Fingerprint(context.Context) (domain.Fingerprint, error) { return f.fp, nil }
 func (f *fakeRT) Encode(_ context.Context, key domain.SegmentKey, text string) (domain.Segment, error) {
+	if f.refuse != "" && strings.Contains(text, f.refuse) {
+		return domain.Segment{}, &domain.RejectedError{Items: []domain.Rejection{{Index: -1, Reason: "control token"}}}
+	}
 	f.encodes = append(f.encodes, text)
 	seg := domain.Segment{Fingerprint: f.fp, Tokens: 1, Layers: []domain.LayerKV{{K: []float32{float32(len(text))}, V: []float32{0}}}}
 	if f.badSeg {
@@ -120,6 +128,17 @@ func (f *fakeRT) Load(_ context.Context, key domain.SegmentKey, seg domain.Segme
 	f.held[key] = seg
 	return nil
 }
+func (f *fakeRT) Drop(ctx context.Context, keys []domain.SegmentKey) error {
+	f.drops = append(f.drops, keys...)
+	f.dropCtxErr = ctx.Err()
+	if f.dropErr != nil {
+		return f.dropErr
+	}
+	for _, k := range keys {
+		delete(f.held, k)
+	}
+	return nil
+}
 func (f *fakeRT) Generate(_ context.Context, req ports.GenerateRequest) (ports.Generation, error) {
 	f.gens++
 	if f.genErr != nil {
@@ -129,6 +148,17 @@ func (f *fakeRT) Generate(_ context.Context, req ports.GenerateRequest) (ports.G
 		f.evict--
 		f.held = map[domain.SegmentKey]domain.Segment{}
 		return ports.Generation{}, domain.ErrNotLoaded
+	}
+	if f.refuse != "" {
+		var items []domain.Rejection
+		for i, t := range req.Texts {
+			if strings.Contains(t, f.refuse) {
+				items = append(items, domain.Rejection{Index: i, Reason: "control token"})
+			}
+		}
+		if len(items) > 0 {
+			return ports.Generation{}, &domain.RejectedError{Items: items}
+		}
 	}
 	f.last = req
 	var parts []string
@@ -473,4 +503,331 @@ func TestScanReturningAnIDTwiceIsRefused(t *testing.T) {
 	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"}); !errors.Is(err, domain.ErrCorrupt) {
 		t.Fatalf("got %v", err)
 	}
+}
+
+func TestRefusedRecordIsSkippedAndReported(t *testing.T) {
+	for _, mode := range []domain.Mode{domain.ModeSegments, domain.ModeText} {
+		s, rt, segs := newSvc()
+		ctx := context.Background()
+		s.Put(ctx, "a", "one")
+		bad, _ := s.Put(ctx, "b", "has <ctl> in it")
+		s.Put(ctx, "c", "three")
+		s.Put(ctx, "d", "also <ctl>")
+		rt.refuse = "<ctl>"
+		a := ask(t, s, domain.AskRequest{Mode: mode})
+		if len(a.Records) != 2 || a.Records[0] != "a" || a.Records[1] != "c" {
+			t.Fatalf("%s: used %v", mode, a.Records)
+		}
+		if len(a.Skipped) != 2 || a.Skipped[0].ID != "b" || a.Skipped[0].Seq != bad || a.Skipped[0].Reason != "control token" || a.Skipped[1].ID != "d" {
+			t.Fatalf("%s: skipped %+v", mode, a.Skipped)
+		}
+		want := "xxx|xxxxx"
+		if mode == domain.ModeText {
+			want = "one|three"
+		}
+		if a.Text != want {
+			t.Errorf("%s: text %q", mode, a.Text)
+		}
+		if mode == domain.ModeText && rt.gens != 2 {
+			t.Errorf("text mode took %d generates to drop two records, want 2", rt.gens)
+		}
+		for k := range segs.m {
+			if k.ID == "b" || k.ID == "d" {
+				t.Errorf("%s: a refused record got a stored segment", mode)
+			}
+		}
+	}
+}
+
+func TestRejectionWithABadIndexIsAnError(t *testing.T) {
+	s, rt, _ := newSvc()
+	s.Put(context.Background(), "a", "one")
+	for _, idx := range []int{7, -1} {
+		rt.gens = 0
+		rt.genErr = &domain.RejectedError{Items: []domain.Rejection{{Index: idx, Reason: "x"}}}
+		_, err := s.Ask(context.Background(), domain.AskRequest{Query: "q", Mode: domain.ModeText})
+		var sk *domain.SkippedError
+		if !errors.Is(err, domain.ErrRejected) || errors.As(err, &sk) || rt.gens != 1 {
+			t.Fatalf("index %d: err %v after %d generates", idx, err, rt.gens)
+		}
+	}
+}
+
+func TestPutChecksText(t *testing.T) {
+	s, _, _ := newSvc()
+	ctx := context.Background()
+	if _, err := s.Put(ctx, "a", "bad \xff byte"); !errors.Is(err, domain.ErrInvalidText) {
+		t.Errorf("invalid utf-8: %v", err)
+	}
+	if _, err := s.Put(ctx, "a", " \n\t "); !errors.Is(err, domain.ErrEmptyText) {
+		t.Errorf("whitespace only: %v", err)
+	}
+	if _, err := s.Put(ctx, "a", strings.Repeat("x", domain.MaxTextBytes+1)); !errors.Is(err, domain.ErrTextTooLong) {
+		t.Errorf("too long: %v", err)
+	}
+	if _, err := s.Put(ctx, "a", strings.Repeat("x", domain.MaxTextBytes)); err != nil {
+		t.Errorf("at the limit: %v", err)
+	}
+	if n, _ := s.log.LastSeq(ctx); n != 1 {
+		t.Errorf("refused puts reached the log: last seq %d", n)
+	}
+}
+
+func TestReadFailsWhenSkippingWouldHideWhatWasAskedFor(t *testing.T) {
+	cases := map[string]struct {
+		texts map[domain.RecordID]string
+		req   domain.AskRequest
+	}{
+		"nothing left": {map[domain.RecordID]string{"a": "<ctl>", "b": "x <ctl>"}, domain.AskRequest{}},
+		"named record": {map[domain.RecordID]string{"a": "<ctl>", "b": "fine"}, domain.AskRequest{IDs: []domain.RecordID{"a", "b"}}},
+		"strict":       {map[domain.RecordID]string{"a": "<ctl>", "b": "fine"}, domain.AskRequest{Strict: true}},
+	}
+	for name, c := range cases {
+		for _, mode := range []domain.Mode{domain.ModeSegments, domain.ModeText} {
+			s, rt, _ := newSvc()
+			for _, id := range []domain.RecordID{"a", "b"} {
+				s.Put(context.Background(), id, c.texts[id])
+			}
+			rt.refuse = "<ctl>"
+			req := c.req
+			req.Query, req.Mode = "q", mode
+			_, err := s.Ask(context.Background(), req)
+			var sk *domain.SkippedError
+			if !errors.As(err, &sk) || !errors.Is(err, domain.ErrRejected) || len(sk.Skipped) == 0 || sk.Skipped[0].ID != "a" {
+				t.Errorf("%s/%s: err %v", name, mode, err)
+			}
+			if rt.last.Query != "" {
+				t.Errorf("%s/%s: the model was still asked", name, mode)
+			}
+		}
+	}
+}
+
+func TestEmptyStoreStillAnswers(t *testing.T) {
+	s, _, _ := newSvc()
+	s.Put(context.Background(), "a", "x")
+	s.Delete(context.Background(), "a")
+	if a := ask(t, s, domain.AskRequest{}); len(a.Records) != 0 || len(a.Skipped) != 0 {
+		t.Fatalf("%+v", a)
+	}
+}
+
+func TestRejectionWithNoItemsIsAnErrorAfterOneGenerate(t *testing.T) {
+	s, rt, _ := newSvc()
+	s.Put(context.Background(), "a", "one")
+	rt.genErr = &domain.RejectedError{}
+	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q", Mode: domain.ModeText}); !errors.Is(err, domain.ErrRejected) || rt.gens != 1 {
+		t.Fatalf("err %v after %d generates", err, rt.gens)
+	}
+}
+
+// failCodec refuses to encode while err is set, as the f16 codec refuses a
+// value outside the half range.
+type failCodec struct {
+	jsonCodec
+	err error
+}
+
+func (c *failCodec) Encode(s domain.Segment) ([]byte, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	return c.jsonCodec.Encode(s)
+}
+
+// failSegs fails every Put while err is set. It also fails a Put whose
+// context is already cancelled, as a real store would.
+type failSegs struct {
+	*memSegs
+	err error
+}
+
+func (s *failSegs) Put(ctx context.Context, k domain.SegmentKey, b []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.err != nil {
+		return s.err
+	}
+	return s.memSegs.Put(ctx, k, b)
+}
+
+// A segment the runtime built but the service could not store must not stay
+// in the runtime. If it did, the next read would find it held, skip the
+// store and succeed, and the read after an eviction would fail again.
+func TestUnstoredSegmentIsDroppedFromTheRuntime(t *testing.T) {
+	errCodec, errStore := errors.New("codec: out of range"), errors.New("store: disk full")
+	cases := []struct {
+		name string
+		// arm makes storing fail and returns how to make it work again.
+		arm  func(s *Service, rt *fakeRT, codec *failCodec, segs *failSegs) (disarm func())
+		want error
+	}{
+		{"codec refuses the segment", func(_ *Service, _ *fakeRT, c *failCodec, _ *failSegs) func() {
+			c.err = errCodec
+			return func() { c.err = nil }
+		}, errCodec},
+		{"store put fails", func(_ *Service, _ *fakeRT, _ *failCodec, st *failSegs) func() {
+			st.err = errStore
+			return func() { st.err = nil }
+		}, errStore},
+		{"segment carries another fingerprint", func(s *Service, rt *fakeRT, _ *failCodec, _ *failSegs) func() {
+			other := rt.fp
+			other.Model = "b"
+			s.rt = &wrongFP{fakeRT: rt, seg: other}
+			return func() { s.rt = rt }
+		}, domain.ErrFingerprint},
+		{"segment is malformed", func(_ *Service, rt *fakeRT, _ *failCodec, _ *failSegs) func() {
+			rt.badSeg = true
+			return func() { rt.badSeg = false }
+		}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, rt, mem := newSvc()
+			codec, segs := &failCodec{}, &failSegs{memSegs: mem}
+			s.codec, s.segs = codec, segs
+			ctx := context.Background()
+			seq, _ := s.Put(ctx, "a", "one")
+			key := domain.SegmentKey{ID: "a", Seq: seq, Fingerprint: rt.fp.Key()}
+			disarm := tc.arm(s, rt, codec, segs)
+
+			var first string
+			for read := 1; read <= 3; read++ {
+				_, err := s.Ask(ctx, domain.AskRequest{Query: "q"})
+				if err == nil {
+					t.Fatalf("read %d succeeded with nothing stored", read)
+				}
+				if tc.want != nil && !errors.Is(err, tc.want) {
+					t.Fatalf("read %d: got %v, want %v", read, err, tc.want)
+				}
+				if read == 1 {
+					first = err.Error()
+				} else if err.Error() != first {
+					t.Fatalf("read %d failed differently:\n%s\n%s", read, first, err)
+				}
+				if len(rt.held) != 0 {
+					t.Fatalf("read %d: the runtime still holds %v", read, rt.held)
+				}
+				if len(rt.drops) != read || rt.drops[read-1] != key {
+					t.Fatalf("read %d: drops are %v, want one of %v per read", read, rt.drops, key)
+				}
+				// each read builds again: none is served from runtime memory
+				if len(rt.encodes) != read {
+					t.Fatalf("read %d: %d encodes", read, len(rt.encodes))
+				}
+			}
+			if len(mem.m) != 0 || rt.gens != 0 {
+				t.Fatalf("stored %d segments, generated %d times", len(mem.m), rt.gens)
+			}
+
+			// Once storing works the same read succeeds, stores, and drops nothing.
+			disarm()
+			if a := ask(t, s, domain.AskRequest{}); a.Rebuilt != 1 || a.Text != "xxx" {
+				t.Fatalf("after the fault: %+v", a)
+			}
+			if len(mem.m) != 1 || len(rt.held) != 1 || len(rt.drops) != 3 {
+				t.Fatalf("after the fault: stored %d held %d drops %d", len(mem.m), len(rt.held), len(rt.drops))
+			}
+		})
+	}
+}
+
+func TestDropFailureSurfacesBothErrors(t *testing.T) {
+	s, rt, _ := newSvc()
+	errCodec, errDrop := errors.New("codec: out of range"), errors.New("runtime: gone away")
+	s.codec = &failCodec{err: errCodec}
+	rt.dropErr = errDrop
+	s.Put(context.Background(), "a", "one")
+	_, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"})
+	if !errors.Is(err, errCodec) || !errors.Is(err, errDrop) {
+		t.Fatalf("got %v, want both %v and %v", err, errCodec, errDrop)
+	}
+	for _, want := range []string{errCodec.Error(), errDrop.Error(), "may still hold"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("message lacks %q: %v", want, err)
+		}
+	}
+	if len(rt.drops) != 1 || rt.gens != 0 {
+		t.Fatalf("drops %d generates %d", len(rt.drops), rt.gens)
+	}
+}
+
+// A rejected text was never built, so there is nothing to drop.
+func TestRefusedEncodeDropsNothing(t *testing.T) {
+	s, rt, _ := newSvc()
+	rt.refuse = "<bad>"
+	s.Put(context.Background(), "a", "ok")
+	s.Put(context.Background(), "b", "has <bad> in it")
+	if a := ask(t, s, domain.AskRequest{}); len(a.Skipped) != 1 {
+		t.Fatalf("got %+v", a)
+	}
+	if len(rt.drops) != 0 {
+		t.Fatalf("dropped %v", rt.drops)
+	}
+}
+
+// cancelRT cancels the caller's context as soon as the segment is built, so
+// the store write that follows fails with a cancelled context.
+type cancelRT struct {
+	*fakeRT
+	cancel context.CancelFunc
+}
+
+func (c *cancelRT) Encode(ctx context.Context, key domain.SegmentKey, text string) (domain.Segment, error) {
+	seg, err := c.fakeRT.Encode(ctx, key, text)
+	c.cancel()
+	return seg, err
+}
+
+func TestCancelledReadStillDropsTheUnstoredSegment(t *testing.T) {
+	s, rt, mem := newSvc()
+	s.segs = &failSegs{memSegs: mem}
+	s.Put(context.Background(), "a", "one")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.rt = &cancelRT{fakeRT: rt, cancel: cancel}
+	_, err := s.Ask(ctx, domain.AskRequest{Query: "q"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if len(rt.drops) != 1 || len(rt.held) != 0 {
+		t.Fatalf("drops %v held %v", rt.drops, rt.held)
+	}
+	// the drop ran under a context that was still live
+	if rt.dropCtxErr != nil {
+		t.Fatalf("drop was given a dead context: %v", rt.dropCtxErr)
+	}
+	if strings.Contains(err.Error(), "may still hold") {
+		t.Fatalf("drop was reported as failed: %v", err)
+	}
+	if len(mem.m) != 0 {
+		t.Fatal("a segment was stored")
+	}
+}
+
+// The drop does not inherit the caller's cancellation, so it needs a
+// deadline of its own.
+func TestDropHasItsOwnDeadline(t *testing.T) {
+	s, rt, _ := newSvc()
+	s.codec = &failCodec{err: errors.New("codec: out of range")}
+	s.Put(context.Background(), "a", "one")
+	probe := &deadlineRT{fakeRT: rt}
+	s.rt = probe
+	if _, err := s.Ask(context.Background(), domain.AskRequest{Query: "q"}); err == nil {
+		t.Fatal("read succeeded")
+	}
+	if !probe.had {
+		t.Fatal("drop ran without a deadline")
+	}
+}
+
+type deadlineRT struct {
+	*fakeRT
+	had bool
+}
+
+func (d *deadlineRT) Drop(ctx context.Context, keys []domain.SegmentKey) error {
+	_, d.had = ctx.Deadline()
+	return d.fakeRT.Drop(ctx, keys)
 }

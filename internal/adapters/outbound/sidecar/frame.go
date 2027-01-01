@@ -121,8 +121,9 @@ func packFloats(t []float32, dtype byte, scratch *[]byte) ([]byte, error) {
 }
 
 // readSegment parses exactly one frame and checks it against fp: shape,
-// fingerprint key, token limit, length and finite values.
-func readSegment(b []byte, fp domain.Fingerprint, maxTokens int) (domain.Segment, error) {
+// fingerprint key, token limit, base position, length and finite values.
+// basePos is the model's prefix length, where every segment must start.
+func readSegment(b []byte, fp domain.Fingerprint, maxTokens, basePos int) (domain.Segment, error) {
 	bad := func(format string, a ...any) (domain.Segment, error) {
 		return domain.Segment{}, fmt.Errorf("%w: %s", ErrFrame, fmt.Sprintf(format, a...))
 	}
@@ -140,7 +141,7 @@ func readSegment(b []byte, fp domain.Fingerprint, maxTokens int) (domain.Segment
 	heads := binary.LittleEndian.Uint32(b[12:])
 	dim := binary.LittleEndian.Uint32(b[16:])
 	tokens := binary.LittleEndian.Uint32(b[20:])
-	basePos := binary.LittleEndian.Uint32(b[24:])
+	base := binary.LittleEndian.Uint32(b[24:])
 	key, err := keyBytes(fp)
 	if err != nil {
 		return domain.Segment{}, err
@@ -154,15 +155,15 @@ func readSegment(b []byte, fp domain.Fingerprint, maxTokens int) (domain.Segment
 	if tokens == 0 || int64(tokens) > int64(maxTokens) {
 		return bad("%d tokens, limit is %d", tokens, maxTokens)
 	}
-	if basePos > math.MaxInt32 {
-		return bad("base position %d", basePos)
+	if int64(base) != int64(basePos) {
+		return bad("encoded at position %d, the prefix ends at %d", base, basePos)
 	}
 	size, ok := frameSize(fp.Layers, fp.KVHeads, fp.HeadDim, int(tokens), dtype)
 	if !ok || int64(len(b)) != size {
 		return bad("%d bytes, header says %d", len(b), size)
 	}
 	n := fp.KVHeads * int(tokens) * fp.HeadDim
-	seg := domain.Segment{Fingerprint: fp, Tokens: int(tokens), BasePos: int(basePos), Layers: make([]domain.LayerKV, fp.Layers)}
+	seg := domain.Segment{Fingerprint: fp, Tokens: int(tokens), BasePos: int(base), Layers: make([]domain.LayerKV, fp.Layers)}
 	off := headerSize
 	w := width(dtype)
 	for i := range seg.Layers {

@@ -105,3 +105,15 @@ def test_cap_wins_when_everything_is_held():
         c.put(key(n), seg())
     assert c.bytes == 400
     assert c.missing([key(1), key(2), key(3)]) == [0]
+
+
+def test_drop_forgets_keys_and_frees_their_bytes():
+    c, _ = cache(1000, hold=60)  # a held key is dropped like any other
+    for n in (1, 2, 3):
+        c.put(key(n), seg())
+    assert c.drop([key(2), key(9), key(2)]) == 1  # unknown and repeated keys are skipped
+    assert c.missing([key(1), key(2), key(3)]) == [1]
+    assert (c.bytes, len(c), c.evictions) == (400, 2, 0)
+    assert c.drop([]) == 0 and c.drop([key(1), key(3)]) == 2
+    assert (c.bytes, len(c)) == (0, 0)
+    assert c.put(key(2), seg())  # a dropped key can be kept again

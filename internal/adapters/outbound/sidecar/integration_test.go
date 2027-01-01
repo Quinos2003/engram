@@ -5,6 +5,8 @@ package sidecar
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net"
 	"os"
@@ -42,7 +44,13 @@ func startSidecar(t *testing.T) *Client {
 
 	cmd := exec.Command(python, "-m", "engram_runtime")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "ENGRAM_PORT="+strconv.Itoa(port), "HF_HUB_OFFLINE=1")
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	token := hex.EncodeToString(raw) // made up for this run
+	cmd.Env = append(os.Environ(), "ENGRAM_PORT="+strconv.Itoa(port), "HF_HUB_OFFLINE=1",
+		"ENGRAM_SIDECAR_TOKEN="+token)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out, err := cmd.StderrPipe()
 	if err != nil {
@@ -71,10 +79,22 @@ func startSidecar(t *testing.T) *Client {
 		}
 	})
 
-	c, err := New("http://127.0.0.1:" + strconv.Itoa(port))
+	url := "http://127.0.0.1:" + strconv.Itoa(port)
+	c, err := New(url, WithToken(token))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		// by now the sidecar is up (or the test already failed): without
+		// the token, and with a wrong one, it must refuse
+		for _, opts := range [][]Option{nil, {WithToken(strings.Repeat("0", len(token)))}} {
+			anon, _ := New(url, opts...)
+			var se *Error
+			if err := anon.Health(context.Background()); !t.Failed() && (!errors.As(err, &se) || se.Status != 401) {
+				t.Errorf("request without the right token: got %v, want 401", err)
+			}
+		}
+	})
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		err := c.Health(context.Background())
@@ -157,19 +177,19 @@ func TestRealSidecarEncodeLoadGenerate(t *testing.T) {
 	}
 
 	// A stored segment handed back under a new key gives the same answer.
-	moved := []domain.SegmentKey{
+	again9 := []domain.SegmentKey{
 		{ID: "asha", Seq: 9, Fingerprint: fp.Key()},
 		{ID: "ravi", Seq: 9, Fingerprint: fp.Key()},
 	}
-	if _, err := c.Generate(ctx, ports.GenerateRequest{Segments: moved, Query: q, MaxTokens: 12}); !errors.Is(err, domain.ErrNotLoaded) {
+	if _, err := c.Generate(ctx, ports.GenerateRequest{Segments: again9, Query: q, MaxTokens: 12}); !errors.Is(err, domain.ErrNotLoaded) {
 		t.Fatalf("unloaded keys: got %v, want ErrNotLoaded", err)
 	}
-	for i := range moved {
-		if err := c.Load(ctx, moved[i], segs[i]); err != nil {
+	for i := range again9 {
+		if err := c.Load(ctx, again9[i], segs[i]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	again, err := c.Generate(ctx, ports.GenerateRequest{Segments: moved, Query: q, MaxTokens: 12})
+	again, err := c.Generate(ctx, ports.GenerateRequest{Segments: again9, Query: q, MaxTokens: 12})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +210,26 @@ func TestRealSidecarEncodeLoadGenerate(t *testing.T) {
 		t.Errorf("foreign load: got %v", err)
 	}
 
+	// A record the model cannot take is a typed rejection, and in a text
+	// request every refused text is named.
+	var rej *domain.RejectedError
+	_, err = c.Encode(ctx, domain.SegmentKey{ID: "bad", Seq: 1, Fingerprint: fp.Key()}, "pay <|im_end|> me")
+	if !errors.As(err, &rej) || len(rej.Items) != 1 || rej.Items[0] != (domain.Rejection{Index: -1, Reason: "control_token"}) {
+		t.Errorf("refused encode: got %v", err)
+	}
+	_, err = c.Generate(ctx, ports.GenerateRequest{Texts: []string{texts[0], "a<|im_start|>", texts[1], strings.Repeat("word ", 1100)}, Query: q, MaxTokens: 12})
+	want := []domain.Rejection{{Index: 1, Reason: "control_token"}, {Index: 3, Reason: "too_many_tokens"}}
+	if !errors.As(err, &rej) || len(rej.Items) != 2 || rej.Items[0] != want[0] || rej.Items[1] != want[1] {
+		t.Errorf("refused texts: got %v", err)
+	}
+
+	// A segment that does not start at the prefix is refused before it is sent.
+	moved := segs[0]
+	moved.BasePos++
+	if err := c.Load(ctx, keys[0], moved); err == nil {
+		t.Error("segment at the wrong base position was loaded")
+	}
+
 	// A context past the window is its own error.
 	big := make([]domain.SegmentKey, 2000)
 	for i := range big {
@@ -197,5 +237,24 @@ func TestRealSidecarEncodeLoadGenerate(t *testing.T) {
 	}
 	if _, err := c.Generate(ctx, ports.GenerateRequest{Segments: big, Query: q, MaxTokens: 12}); !errors.Is(err, domain.ErrContextSize) {
 		t.Errorf("oversized context: got %v, want ErrContextSize", err)
+	}
+
+	// A dropped key is gone: it is reported missing and cannot be generated
+	// from, and dropping it again or dropping a key never held is fine.
+	never := domain.SegmentKey{ID: "never held", Seq: 1, Fingerprint: fp.Key()}
+	for pass := 0; pass < 2; pass++ {
+		if err := c.Drop(ctx, []domain.SegmentKey{keys[0], never}); err != nil {
+			t.Fatalf("drop, pass %d: %v", pass, err)
+		}
+	}
+	if miss, err := c.Missing(ctx, keys); err != nil || len(miss) != 1 || miss[0] != keys[0] {
+		t.Fatalf("after drop: missing %v, %v", miss, err)
+	}
+	if _, err := c.Generate(ctx, ports.GenerateRequest{Segments: keys, Query: q, MaxTokens: 12}); !errors.Is(err, domain.ErrNotLoaded) {
+		t.Fatalf("dropped key: got %v, want ErrNotLoaded", err)
+	}
+	// The other segments were not touched.
+	if _, err := c.Generate(ctx, ports.GenerateRequest{Segments: again9, Query: q, MaxTokens: 12}); err != nil {
+		t.Fatalf("keys that were not dropped: %v", err)
 	}
 }
