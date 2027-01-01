@@ -194,7 +194,12 @@ class Handler(BaseHTTPRequestHandler):
         return buf
 
     def _gone(self) -> bool:
-        """True when the client has closed the connection."""
+        """True when the client has closed the connection.
+
+        A peer that closed only its write side and is still reading looks
+        the same from here, so it counts as gone too. That is right for the
+        Go adapter, which never half-closes, and wrong for a client that
+        sends a request and shuts down its write side, as `nc` does."""
         try:
             ready, _, _ = select.select([self.connection], [], [], 0)
             if not ready:

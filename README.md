@@ -307,7 +307,9 @@ write), it tells the runtime to drop the key before it fails the read. The
 runtime therefore never holds a segment that is not stored, and the same
 read fails the same way until its cause is fixed, whatever the runtime's
 cache held. The drop runs even when the read was cancelled. If the drop
-itself fails, the error carries both causes.
+itself fails, the error carries both causes. If engram dies between the
+encode and the drop, the sidecar keeps that one unstored segment until it
+is evicted; segments the store never received have no expiry.
 
 Steps:
 

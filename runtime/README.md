@@ -293,9 +293,12 @@ the benchmark work has to measure next; nothing here fixes it.
   checks sizes before it sends.
 - `encode` does not keep its segment when the caller has closed the
   connection by the time the model is done, since that caller can no longer
-  store it. The check is made once, just before the segment is kept; a
-  caller that goes away in the instant after it leaves the segment held
-  until it is evicted or dropped.
+  store it. It checks before it keeps the segment and again after, and
+  takes the segment out if the caller left in between. A caller that only
+  closed its write side and is still reading counts as gone.
+- If engram dies between an encode and the drop that should follow it, the
+  sidecar keeps one segment the store never received until it is evicted.
+  There is no expiry for such segments.
 - The hold window narrows the gap between `missing` and `generate` but does
   not close it; the store retries once on 410.
 - The cache is in memory only. After a restart everything is missing and the
