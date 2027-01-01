@@ -875,6 +875,43 @@ def test_every_error_reply_survives_a_write_that_fails(server, escaped, monkeypa
     assert call(server, "GET", "/healthz")[0] == 200
 
 
+def test_encode_keeps_nothing_when_the_drop_beats_the_put(server, monkeypatch):
+    """The caller goes away after encode's first check and its drop runs
+    before the segment is kept. The drop removes nothing, so encode itself
+    must take the segment out again."""
+    k = key(server, "raced")
+    parsed = (b"raced", 1, server.engine.key)
+    real, order = server.cache.put, []
+    body = json.dumps({"key": k, "text": RECORDS[3]}).encode()
+    sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=600)
+
+    def put(cache_key, seg):
+        if cache_key == parsed and not order:
+            # by now encode has seen the caller still connected
+            sock.close()
+            order.append(("drop", drop(server, [k])))
+            order.append(("put", real(cache_key, seg)))
+            return order[-1][1]
+        return real(cache_key, seg)
+
+    monkeypatch.setattr(server.cache, "put", put)
+    try:
+        sock.sendall(
+            b"POST /v1/encode HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "
+            + TOKEN.encode() + b"\r\nContent-Type: application/json\r\n"
+            + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        deadline = time.monotonic() + 600
+        while len(order) < 2:
+            assert time.monotonic() < deadline, "encode never reached the put"
+            time.sleep(0.01)
+    finally:
+        sock.close()
+    idle(server)
+    # the drop came first and found nothing; the put then kept the segment
+    assert order == [("drop", (200, {"dropped": 0})), ("put", True)]
+    assert missing(server, [k]) == [0]
+
+
 def raw(server, request: bytes) -> bytes:
     """Send bytes on one connection and read until the server closes it."""
     sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=30)
