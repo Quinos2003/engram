@@ -124,7 +124,7 @@ full pass. `vs seg` is the paired difference in points.
 | **2. recompute some tokens in context** | | | | |
 | first 1 / 2 / 4 / 8 tokens of each record (5 to 40%) | 4 / 4 / 6 / 4 | -1 to 0 | 233 to 370 / 613 to 2944 | none |
 | last 8 tokens of each record (40%) | 11 [6, 17] | +6 | | none |
-| by deviation at layer 1: 1 / 5 / 10 / 20 / 40% | 4 / 4 / 6 / 7 / 7 | -1 to +1 | 325 to 515 / 1005 to 3262 | none |
+| by deviation at layer 1: 1 / 5 / 10 / 20 / 40% | 4 / 4 / 6 / 7 / 7 | -1 to +1 | 279 to 546 / 1005 to 3262 | none |
 | by deviation at layer 1: 80% | 43 [35, 50] | +38 | 614 / 6214 | none |
 | random 20% | 8 [1, 18] | +3 | | none |
 | by true deviation over all layers, 20% (needs the text pass) | 6 [1, 10] | 0 | | none |
