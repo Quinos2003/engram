@@ -26,9 +26,10 @@ import (
 type Options struct {
 	// MaxBodyBytes bounds a request body. Default 1 MiB.
 	MaxBodyBytes int64
-	// RequestTimeout bounds every route but ask and verify. Default 30s.
+	// RequestTimeout bounds every route but ask, stats and verify. Default
+	// 30s.
 	RequestTimeout time.Duration
-	// AskTimeout bounds ask and verify. Default 10 minutes.
+	// AskTimeout bounds ask, stats and verify. Default 10 minutes.
 	AskTimeout time.Duration
 	// Token is the bearer token every request must carry. Required.
 	Token string
@@ -79,7 +80,8 @@ func New(store ports.Store, o Options) (http.Handler, error) {
 		http.MethodPut: h.put, http.MethodGet: h.get, http.MethodDelete: h.delete,
 	}))
 	mux.HandleFunc("/v1/ask", h.route(o.AskTimeout, map[string]handlerFunc{http.MethodPost: h.ask}))
-	mux.HandleFunc("/v1/stats", h.route(o.RequestTimeout, map[string]handlerFunc{http.MethodGet: h.stats}))
+	// Stats scans every live record, so it gets the long limit, like verify.
+	mux.HandleFunc("/v1/stats", h.route(o.AskTimeout, map[string]handlerFunc{http.MethodGet: h.stats}))
 	mux.HandleFunc("/v1/verify", h.route(o.AskTimeout, map[string]handlerFunc{http.MethodPost: h.verify}))
 	mux.HandleFunc("/", h.route(o.RequestTimeout, nil))
 	return h.guard(mux), nil

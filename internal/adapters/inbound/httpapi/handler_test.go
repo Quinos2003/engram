@@ -882,3 +882,26 @@ func TestUncleanPathsAreNotAnsweredBeforeTheToken(t *testing.T) {
 		}
 	}
 }
+
+type slowAdmin struct{ fakeAdmin }
+
+func (a *slowAdmin) Stats(ctx context.Context) (Stats, error) {
+	select {
+	case <-time.After(150 * time.Millisecond):
+		return Stats{Records: 1}, nil
+	case <-ctx.Done():
+		return Stats{}, ctx.Err()
+	}
+}
+
+// Stats scans the whole store, so it runs under the long limit.
+func TestStatsUsesTheAskTimeout(t *testing.T) {
+	h := mustNew(&fakeStore{}, Options{Admin: &slowAdmin{}, RequestTimeout: 20 * time.Millisecond, AskTimeout: 10 * time.Second})
+	if r := call(h, "GET", "/v1/stats", ""); r.status != 200 {
+		t.Fatalf("stats under the ask timeout: %d %s", r.status, r.body)
+	}
+	h = mustNew(&fakeStore{}, Options{Admin: &slowAdmin{}, RequestTimeout: 10 * time.Second, AskTimeout: 20 * time.Millisecond})
+	if r := call(h, "GET", "/v1/stats", ""); r.status != 504 {
+		t.Fatalf("stats past the ask timeout: %d %s", r.status, r.body)
+	}
+}
