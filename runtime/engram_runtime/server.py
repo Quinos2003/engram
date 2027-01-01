@@ -101,17 +101,30 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        if status >= 400:
-            # the body may be unread, so the connection cannot be reused
+        # An unread request body would be parsed as the next request on a
+        # kept-alive connection. That is any early error, and also a reply to
+        # a request whose body the handler never asked for, such as a GET
+        # that carries one.
+        close = status >= 400 or self._unread_body()
+        if close:
             self.send_header("Connection", "close")
             self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
-        if status >= 400:
+        if close:
             self._drain()
 
+    def _unread_body(self) -> bool:
+        """True when the request says it has a body and it was not read."""
+        if getattr(self, "_body_read", False):
+            return False
+        if self.headers.get("Transfer-Encoding"):
+            return True
+        raw = self.headers.get("Content-Length")
+        return raw is not None and raw.strip() != "0"
+
     def _drain(self) -> None:
-        """After an early error, take in a small unread body so the client
+        """After a reply that closes, take in a small unread body so the client
         finishes sending and reads the reply instead of hitting a reset. A
         large body is left unread and the connection just closes."""
         if getattr(self, "_body_read", False):
