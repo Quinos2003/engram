@@ -29,8 +29,7 @@ func Classify(err error) (httpapi.Problem, bool) {
 		case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 			return httpapi.Problem{Status: se.Status, Code: "runtime_refused", Message: err.Error()}, true
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return httpapi.Problem{Status: http.StatusBadGateway, Code: "runtime_auth",
-				Message: "the sidecar refused engram's token; ENGRAM_SIDECAR_TOKEN must be the same for the sidecar and the server"}, true
+			return httpapi.Problem{Status: http.StatusBadGateway, Code: "runtime_auth", Message: sidecarAuthMessage}, true
 		}
 		return httpapi.Problem{Status: http.StatusBadGateway, Code: "runtime_error", Message: err.Error()}, true
 	case errors.Is(err, lsm.ErrTooManyTables):

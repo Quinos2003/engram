@@ -35,6 +35,9 @@ func (a *App) Health(ctx context.Context) httpapi.Health {
 		defer cancel()
 		if err := p.Health(hctx); err != nil {
 			h.Runtime = err.Error()
+			if sidecarAuthError(err) {
+				h.Runtime = sidecarAuthMessage
+			}
 			h.Status = "degraded"
 		} else {
 			h.Runtime = "ok"

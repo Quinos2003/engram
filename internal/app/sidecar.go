@@ -1,40 +1,36 @@
 package app
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/Quinos2003/engram/internal/adapters/outbound/sidecar"
 	"github.com/Quinos2003/engram/internal/config"
 )
 
-// newSidecar builds the runtime client. The service already retries once
-// when the sidecar evicts a segment between the check and the generate, so
-// nothing here retries.
+// newSidecar builds the runtime client. The adapter sends the token and
+// refuses redirects itself. The service already retries once when the
+// sidecar evicts a segment between the check and the generate, so nothing
+// here retries.
 func newSidecar(c config.Sidecar) (*sidecar.Client, error) {
-	hc := &http.Client{
-		Transport: &bearer{token: c.Token, next: http.DefaultTransport},
-		// The token goes to the configured address only. A redirect would
-		// carry it somewhere else, so none is followed.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 	return sidecar.New(c.URL,
-		sidecar.WithHTTPClient(hc),
+		sidecar.WithToken(c.Token.Reveal()),
 		sidecar.WithTimeouts(c.ShortTimeout, c.SegmentTimeout, c.GenerateTimeout),
 		sidecar.WithMaxSegmentTokens(c.MaxRecordTokens),
 	)
 }
 
-// bearer adds the sidecar token to every request.
-type bearer struct {
-	token config.Secret
-	next  http.RoundTripper
-}
+// sidecarAuthMessage is what an operator is told when the sidecar turns
+// the token down. It names the setting and never the token.
+const sidecarAuthMessage = "the sidecar refused engram's token: ENGRAM_SIDECAR_TOKEN (or the file ENGRAM_SIDECAR_TOKEN_FILE names) " +
+	"must hold the token the sidecar was started with; `make runtime` and `make serve` both use .tokens/sidecar"
 
-func (b *bearer) RoundTrip(r *http.Request) (*http.Response, error) {
-	if !b.token.IsSet() {
-		return b.next.RoundTrip(r)
-	}
-	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+b.token.Reveal())
-	return b.next.RoundTrip(r)
+// ErrSidecarAuth is returned by Serve when the sidecar answers but refuses
+// the configured token.
+var ErrSidecarAuth = errors.New(sidecarAuthMessage)
+
+// sidecarAuthError reports whether err is the sidecar refusing the token.
+func sidecarAuthError(err error) bool {
+	var se *sidecar.Error
+	return errors.As(err, &se) && (se.Status == http.StatusUnauthorized || se.Status == http.StatusForbidden)
 }
