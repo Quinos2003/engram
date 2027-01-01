@@ -23,11 +23,11 @@ What it is not:
 - Not production-ready. See [Status](#status) and the next paragraph.
 
 > **Does it work yet? Partly.** The storage layers are merged and tested. The
-> model runtime is in review. Reads from segments are 4.6 to 28 times faster to
+> model runtime is merged. Reads from segments are 4.6 to 28 times faster to
 > the first token than reads from text in the one measurement so far, but
 > **they answer less accurately than text**, and that is not fixed. See
 > [Known problem](#known-problem-composed-segments-answer-less-accurately).
-> The binary, HTTP API and CLI are in review; see [Running it](#running-it).
+> The binary, HTTP API and CLI are in review (PR #7); see [Running it](#running-it).
 
 ## Contents
 
@@ -36,7 +36,7 @@ What it is not:
 3. [Architecture](#architecture)
 4. [Flows](#flows)
 5. [Storage](#storage)
-6. [The model runtime](#the-model-runtime-in-review)
+6. [The model runtime](#the-model-runtime)
 7. [Measured results](#measured-results)
 8. [Limits and open questions](#limits-and-open-questions)
 9. [Running it](#running-it)
@@ -46,7 +46,7 @@ Byte layouts are in [docs/formats.md](docs/formats.md).
 
 ## Status
 
-Last updated 2026-12-25.
+Last updated 2027-01-01.
 
 | Part | Where | State |
 | --- | --- | --- |
@@ -54,16 +54,17 @@ Last updated 2026-12-25.
 | Segment codecs `f32`, `f16`, `q8` | `internal/adapters/outbound/kvcodec` | Merged (PR #2) |
 | Segment store on a directory | `internal/adapters/outbound/segfs` | Merged (PR #2) |
 | Record log, an LSM storage engine | `internal/adapters/outbound/lsm` | Merged (PR #3) |
-| Model runtime: Python sidecar and Go adapter | `runtime/`, `internal/adapters/outbound/sidecar` | In review (PR #4) |
+| Model runtime: Python sidecar and Go adapter | `runtime/`, `internal/adapters/outbound/sidecar` | Merged (PR #4) |
 | Skip records the runtime refuses, write-time text checks | `internal/core` | Merged (PR #5) |
-| Configuration, composition root, HTTP API, CLI | `internal/config`, `internal/app`, `internal/adapters/inbound/httpapi`, `cmd/engram` | In review (branch `feat/app`) |
+| Configuration, composition root, HTTP API, CLI | `internal/config`, `internal/app`, `internal/adapters/inbound/httpapi`, `cmd/engram` | In review (PR #7) |
 | Study of why composed segments answer worse | none | In progress on a local branch (`feat/compose`). Not pushed, no PR, no results. |
 | Retention (dropping old versions and their segments) | none | Not built |
-| API bearer token | `internal/adapters/inbound/httpapi` | In review (branch `feat/app`) |
+| Bearer token on the sidecar | `runtime/`, `internal/adapters/outbound/sidecar` | Merged (PR #4) |
+| Bearer token on the engram API | `internal/adapters/inbound/httpapi` | In review (PR #7) |
 | GPU, more than one forward pass at a time | none | Not built |
 
 On `main` today the store service runs only inside its tests, against fakes for
-the model. The branch `feat/app` wires the service to the real adapters.
+the model. PR #7 wires the service to the real adapters.
 
 ## The idea
 
@@ -79,7 +80,7 @@ the model. The branch `feat/app` wires the service to the real adapters.
 | Segment | The KV cache for the tokens of one record version, computed by one model. |
 | Fingerprint | Everything a segment depends on: model, weights revision, tokenizer, prompt prefix, dtype, position scheme, tensor shape. |
 | Runtime | The model, as the core sees it: a port with five calls. |
-| Sidecar | The Python process that implements the runtime (in review). |
+| Sidecar | The Python process that implements the runtime. |
 
 ### What a KV cache is
 
@@ -525,9 +526,9 @@ the sidecar reports for Qwen2.5-1.5B, where real float32 segments measured
 - The key does not name the codec. **Use one codec per directory.**
 - No eviction, no size cap on the whole store, no cleanup.
 
-## The model runtime (in review)
+## The model runtime
 
-Everything in this section is PR #4 and is not on `main`.
+Everything in this section came in with PR #4.
 
 The runtime is a Python sidecar (`runtime/`, torch and transformers, standard
 library HTTP server bound to 127.0.0.1) and a Go adapter
@@ -677,10 +678,17 @@ Apple M4 Pro, 1 KiB records, not tuned.
 - **Tested on two small models, on CPU.** Only Qwen2.5 1.5B and 0.5B were
   loaded. All timings are from the 1.5B model on one laptop.
 - **RoPE only.** The sidecar refuses models with any other position scheme.
-- **No authentication** on the sidecar's loopback port as of PR #4 at commit
-  9d8e179. A bearer token on every route is being added in that PR.
-- As of the same commit, a context larger than the sidecar's cache cannot be
-  generated from segments. A startup check for this is being added.
+- **A token is checked after a connection is accepted.** The sidecar and
+  the engram API both require a bearer token, but any local process can hold
+  the sidecar's 16 connection slots before authentication, for up to 60 s
+  each, and so keep engram out.
+- **No lease across the check and the generate.** Between asking the sidecar
+  which segments it holds and asking it to generate, it can still evict one.
+  There is a hold window and the service retries once; nothing reserves the
+  segments for the read.
+- A context larger than the sidecar's cache cannot be generated from
+  segments. The sidecar lowers its context limit to what the cache holds at
+  start-up and logs that it did.
 - No selection of relevant records. A read uses the IDs you give it or every
   live record, and the whole context must fit the model window.
 
@@ -711,9 +719,9 @@ go test -fuzz FuzzDecode -fuzztime 60s ./internal/adapters/outbound/kvcodec
 
 There is nothing to start on `main`: no binary, no server. See [End to end](#end-to-end).
 
-### With PR #4 (model runtime)
+### The model runtime
 
-Check out `feat/runtime`. You also need Python 3.11 or later, `uv`, and the
+You also need Python 3.11 or later, `uv`, and the
 model in the local Hugging Face cache.
 
 ```sh
@@ -724,12 +732,12 @@ make test-integration  # Go adapter against the real sidecar
 make runtime-bench     # the time-to-first-token table above
 ```
 
-Settings are in `runtime/README.md` on that branch.
+Settings are in `runtime/README.md`.
 
 ### End to end
 
 The composition root, the HTTP API and the `engram` command are in review
-(branch `feat/app`, which includes PR #4 until that merges).
+(PR #7, branch `feat/app`).
 
 Three processes: the model sidecar (`runtime/`, Python), the engram server
 (Go), and the `engram` command as a client. `make demo` starts the first
