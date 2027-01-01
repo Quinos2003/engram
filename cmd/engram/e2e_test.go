@@ -125,6 +125,36 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 
+	// The sidecar checks its token. A server started with another one must
+	// refuse to serve and say it is the token, without printing either.
+	wrongFile := filepath.Join(tmp, "wrong.token")
+	const wrongToken = "not-the-sidecar-token-0123456789abcdef0123"
+	if err := os.WriteFile(wrongFile, []byte(wrongToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wrongEnv := append(append([]string{}, base...),
+		"ENGRAM_DATA_DIR="+filepath.Join(tmp, "data-wrong-token"),
+		"ENGRAM_ADDR="+freeAddr(t),
+		"ENGRAM_SIDECAR_URL=http://"+sidecarAddr,
+		"ENGRAM_API_TOKEN_FILE="+apiTokenFile,
+		"ENGRAM_SIDECAR_TOKEN_FILE="+wrongFile,
+	)
+	refused := exec.Command(bin, "serve")
+	refused.Env = wrongEnv
+	out, err := refused.CombinedOutput()
+	t.Logf("$ engram serve   (with a wrong sidecar token)\n%s", lastLine(string(out)))
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 {
+		t.Fatalf("serve with a wrong sidecar token: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "the sidecar refused engram's token") || !strings.Contains(string(out), "ENGRAM_SIDECAR_TOKEN") {
+		t.Fatalf("not a clear auth error:\n%s", out)
+	}
+	for _, tok := range []string{wrongToken, testSidecarToken, testAPIToken} {
+		if strings.Contains(string(out), tok) {
+			t.Fatalf("the output holds a token:\n%s", out)
+		}
+	}
+
 	// ask runs the question twice: with --json first, which is what the
 	// checks read, then in the plain form for the transcript. The second
 	// run finds every segment already held, so its "segments built" is 0.
@@ -314,4 +344,9 @@ func start(t *testing.T, name, dir string, env []string, bin string, args ...str
 	}()
 	t.Cleanup(p.stop)
 	return p
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	return lines[len(lines)-1]
 }
