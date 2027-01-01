@@ -727,5 +727,63 @@ def test_generation_stops_when_the_client_goes_away(server):
     assert not server.model_lock.locked()
 
 
+def raw(server, request: bytes) -> bytes:
+    """Send bytes on one connection and read until the server closes it."""
+    sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=30)
+    try:
+        sock.sendall(request)
+        reply = b""
+        while chunk := sock.recv(65536):
+            reply += chunk
+        return reply
+    finally:
+        sock.close()
+
+
+def get(path: str, extra: bytes = b"") -> bytes:
+    return (b"GET " + path.encode() + b" HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"Authorization: Bearer " + TOKEN.encode() + b"\r\n" + extra + b"\r\n")
+
+
+def test_unread_body_on_a_get_closes_the_connection(server):
+    """A GET with a body gets its 200, but the body is never read, so the
+    connection must close: otherwise the body is taken as the next request."""
+    smuggled = get("/v1/fingerprint")
+    reply = raw(server, get("/healthz", b"Content-Length: %d\r\n" % len(smuggled)) + smuggled)
+    head, _, rest = reply.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200")
+    assert b"\r\nConnection: close" in head
+    # one reply only: the body was not answered as a request
+    assert reply.count(b"HTTP/1.1 ") == 1
+    assert json.loads(rest)["status"] == "ok" and b"prefix_tokens" not in rest
+
+
+@pytest.mark.parametrize("extra", [b"Content-Length: 5\r\n", b"Transfer-Encoding: chunked\r\n",
+                                   b"Content-Length: junk\r\n"])
+def test_any_claimed_body_on_a_get_closes_the_connection(server, extra):
+    # the claimed body is never sent; the server must still answer and close
+    reply = raw(server, get("/healthz", extra))
+    assert reply.startswith(b"HTTP/1.1 200") and b"\r\nConnection: close\r\n" in reply
+
+
+def test_requests_without_an_unread_body_keep_the_connection(server, keys):
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=30)
+    try:
+        for method, path, body, headers in [
+            ("GET", "/healthz", None, AUTH),
+            ("GET", "/v1/fingerprint", None, {**AUTH, "Content-Length": "0"}),
+            ("POST", "/v1/missing", json.dumps({"keys": keys}), {**AUTH, "Content-Type": JSON_TYPE}),
+            ("POST", "/v1/drop", '{"keys": []}', {**AUTH, "Content-Type": JSON_TYPE}),
+            ("GET", "/healthz", None, AUTH),
+        ]:
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            resp.read()
+            assert resp.status == 200
+            assert resp.getheader("Connection") is None and not resp.will_close
+    finally:
+        conn.close()
+
+
 def test_server_still_answers_after_errors(server):
     assert call(server, "GET", "/healthz")[0] == 200
