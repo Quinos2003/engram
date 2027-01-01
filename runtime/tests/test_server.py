@@ -70,6 +70,10 @@ def missing(server, keys):
     return out["missing"]
 
 
+def drop(server, keys):
+    return post(server, "/v1/drop", {"keys": keys})
+
+
 def generate(server, **req):
     return post(server, "/v1/generate", req)
 
@@ -224,7 +228,56 @@ def test_bad_keys_are_rejected_everywhere(server, frames, bad):
     assert code(encode(server, bad, "text")[2]) == "bad_request"
     assert code(post(server, "/v1/missing", {"keys": [bad]})[1]) == "bad_request"
     assert code(load(server, bad, frames[0])[1]) == "bad_request"
+    assert code(drop(server, [bad])[1]) == "bad_request"
     assert code(generate(server, query="q", max_tokens=4, segments=[bad])[1]) == "bad_request"
+
+
+def test_drop_forgets_held_keys(server, frames):
+    ks = [key(server, "drop-0"), key(server, "drop-1")]
+    for k, f in zip(ks, frames):
+        assert load(server, k, f)[0] == 200
+    assert missing(server, ks) == []
+    held, used = len(server.cache), server.cache.bytes
+    assert drop(server, [ks[0]]) == (200, {"dropped": 1})
+    # a dropped key is reported missing and cannot be generated from
+    assert missing(server, ks) == [0]
+    status, out = generate(server, query="q", max_tokens=4, segments=ks)
+    assert (status, code(out)) == (410, "not_loaded") and out["error"]["missing"] == [0]
+    assert len(server.cache) == held - 1
+    assert server.cache.bytes == used - (len(frames[0]) - wire.HEADER_SIZE)
+    # it can be loaded again afterwards
+    assert load(server, ks[0], frames[0])[0] == 200 and missing(server, ks) == []
+    assert drop(server, ks) == (200, {"dropped": 2})
+    assert missing(server, ks) == [0, 1]
+
+
+def test_drop_of_a_key_that_is_not_held_is_not_an_error(server, keys):
+    before = len(server.cache)
+    gone = [key(server, "never-held"), key(server, "rec-0", seq=99),
+            key(server, "rec-0", fingerprint="ab" * 32)]  # another model's key is just unknown
+    assert drop(server, gone) == (200, {"dropped": 0})
+    assert drop(server, gone) == (200, {"dropped": 0})
+    assert drop(server, []) == (200, {"dropped": 0})
+    assert len(server.cache) == before and missing(server, keys) == []
+
+
+@pytest.mark.parametrize("body", [{}, {"keys": None}, {"keys": "rec-0"}, {"keys": {"id": "cmVj"}}])
+def test_drop_needs_a_list_of_keys(server, keys, body):
+    status, out = post(server, "/v1/drop", body)
+    assert (status, code(out)) == (400, "bad_request")
+    assert missing(server, keys) == []
+
+
+def test_drop_with_one_bad_key_drops_nothing(server, frames, engine):
+    k = key(server, "drop-all-or-none")
+    assert load(server, k, frames[0])[0] == 200
+    status, out = drop(server, [k, {"id": "cmVj", "seq": -1, "fingerprint": "00" * 32}])
+    assert (status, code(out)) == (400, "bad_request")
+    assert missing(server, [k]) == []
+    many = [k] * (engine.limits.max_records + 1)
+    assert drop(server, many)[0] == 413
+    assert missing(server, [k]) == []
+    assert drop(server, [k]) == (200, {"dropped": 1})
 
 
 def test_another_models_key_is_409(server, frames):
@@ -307,7 +360,8 @@ def test_truncated_and_trailing_load_bodies_are_rejected(server, frames):
     assert missing(server, [k]) == [0]
 
 
-@pytest.mark.parametrize("path", ["/v1/load", "/v1/generate", "/v1/encode", "/v1/missing"])
+@pytest.mark.parametrize(
+    "path", ["/v1/load", "/v1/generate", "/v1/encode", "/v1/missing", "/v1/drop"])
 def test_oversized_body_is_refused_before_it_is_read(server, path):
     sock = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
     try:
@@ -380,7 +434,7 @@ def test_refused_query_is_406_at_index_minus_one(server, keys, query, reason):
 
 @pytest.mark.parametrize("body", ["not json", "[]", '{"text": "a"}'])
 def test_bad_json_bodies_are_rejected(server, body):
-    for path in ("/v1/encode", "/v1/missing", "/v1/generate"):
+    for path in ("/v1/encode", "/v1/missing", "/v1/drop", "/v1/generate"):
         status, _, out = call(server, "POST", path, body)
         assert (status, code(out)) == (400, "bad_request")
 
@@ -404,7 +458,8 @@ def test_missing_length_unknown_route_and_foreign_host(server):
 
 
 ROUTES = [("GET", "/healthz"), ("GET", "/v1/fingerprint"), ("POST", "/v1/encode"),
-          ("POST", "/v1/missing"), ("POST", "/v1/load"), ("POST", "/v1/generate")]
+          ("POST", "/v1/missing"), ("POST", "/v1/load"), ("POST", "/v1/drop"),
+          ("POST", "/v1/generate")]
 
 
 def good_headers(method, path):
@@ -423,14 +478,16 @@ def good_headers(method, path):
     ids=["none", "empty", "scheme-only", "scheme-space", "wrong", "one-short", "one-long",
          "lower-scheme", "basic", "bare", "two-spaces", "non-ascii"],
 )
-def test_missing_or_wrong_token_is_401_on_every_route(server, method, path, auth):
+def test_missing_or_wrong_token_is_401_on_every_route(server, keys, method, path, auth):
     headers = good_headers(method, path)
     del headers["Authorization"]
     if auth is not None:
         headers["Authorization"] = auth.encode("latin-1")
     before = len(server.cache)
-    status, _, out = call(server, method, path, body="{}" if method == "POST" else None,
-                          headers=headers)
+    body = None
+    if method == "POST":  # a drop that would remove a held segment if it got through
+        body = json.dumps({"keys": keys}) if path == "/v1/drop" else "{}"
+    status, _, out = call(server, method, path, body=body, headers=headers)
     assert (status, code(out)) == (401, "unauthorized")
     assert TOKEN.encode() not in out
     assert len(server.cache) == before
@@ -438,14 +495,18 @@ def test_missing_or_wrong_token_is_401_on_every_route(server, method, path, auth
 
 @pytest.mark.parametrize("method, path", ROUTES)
 @pytest.mark.parametrize("origin", ["https://evil.example", "http://127.0.0.1:8765", "null", ""])
-def test_any_origin_header_is_403_even_with_the_token(server, method, path, origin):
+def test_any_origin_header_is_403_even_with_the_token(server, keys, method, path, origin):
     headers = {**good_headers(method, path), "Origin": origin}
-    status, _, out = call(server, method, path, body="{}" if method == "POST" else None,
-                          headers=headers)
+    body = None
+    if method == "POST":
+        body = json.dumps({"keys": keys}) if path == "/v1/drop" else "{}"
+    status, _, out = call(server, method, path, body=body, headers=headers)
     assert (status, code(out)) == (403, "forbidden")
+    assert missing(server, keys) == []
 
 
-@pytest.mark.parametrize("path", ["/v1/encode", "/v1/missing", "/v1/load", "/v1/generate"])
+@pytest.mark.parametrize(
+    "path", ["/v1/encode", "/v1/missing", "/v1/load", "/v1/drop", "/v1/generate"])
 @pytest.mark.parametrize(
     "ctype",
     [None, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data",
@@ -458,20 +519,23 @@ def test_wrong_content_type_is_415(server, engine, frames, path, ctype):
     # a valid request for the route in every other way
     k = key(server, "ct")
     tiny = wire.encode_load({"key": k}, reframe(frames[0], tokens=1)[:60 + engine.bytes_per_token])
+    held = key(server, "rec-0")
     body = tiny if path == "/v1/load" else json.dumps(
-        {"key": k, "text": "a", "keys": [], "query": "q", "max_tokens": 2, "texts": []})
+        {"key": k, "text": "a", "keys": [held] if path == "/v1/drop" else [],
+         "query": "q", "max_tokens": 2, "texts": []})
     status, _, out = call(server, "POST", path, body=body, headers=headers)
     assert (status, code(out)) == (415, "unsupported_media_type")
-    assert missing(server, [k]) == [0]
+    assert missing(server, [k, held]) == [0]
 
 
 def test_each_route_takes_only_its_own_content_type(server, frames):
     body = wire.encode_load({"key": key(server, "ct")}, frames[0][:4096])
     status, _, out = call(server, "POST", "/v1/load", body, {**AUTH, "Content-Type": JSON_TYPE})
     assert (status, code(out)) == (415, "unsupported_media_type")
-    status, _, out = call(server, "POST", "/v1/missing", '{"keys": []}',
-                          {**AUTH, "Content-Type": LOAD_TYPE})
-    assert (status, code(out)) == (415, "unsupported_media_type")
+    for path in ("/v1/missing", "/v1/drop"):
+        status, _, out = call(server, "POST", path, '{"keys": []}',
+                              {**AUTH, "Content-Type": LOAD_TYPE})
+        assert (status, code(out)) == (415, "unsupported_media_type")
 
 
 def test_bad_requests_are_answered_while_the_model_is_busy(server, keys):
