@@ -1,6 +1,7 @@
 import base64
 import http.client
 import json
+import logging
 import secrets
 import socket
 import struct
@@ -910,6 +911,81 @@ def test_encode_keeps_nothing_when_the_drop_beats_the_put(server, monkeypatch):
     # the drop came first and found nothing; the put then kept the segment
     assert order == [("drop", (200, {"dropped": 0})), ("put", True)]
     assert missing(server, [k]) == [0]
+
+
+LOGGER = "engram_runtime.server"
+
+
+def logged(caplog, level):
+    return [r for r in caplog.records if r.name == LOGGER and r.levelno == level]
+
+
+def test_handler_fault_is_logged_without_the_request(server, monkeypatch, caplog):
+    """An unexpected exception is a 500 for the caller and a logged stack for
+    the operator. The log line names the route, the status and the exception
+    type; it holds neither the token nor anything the request carried, even
+    when the exception's own message quotes them."""
+    marker = secrets.token_hex(12)
+    rid = secrets.token_hex(12)
+    body = json.dumps({"keys": [key(server, rid)], "note": marker})
+
+    def boom(keys):
+        raise RuntimeError(f"failed on {TOKEN} {body} {keys!r}")
+
+    monkeypatch.setattr(server.cache, "missing", boom)
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        status, _, out = call(server, "POST", "/v1/missing", body)
+        idle(server)
+    assert (status, code(out)) == (500, "internal")
+    [record] = logged(caplog, logging.ERROR)
+    text = record.getMessage()
+    assert record.exc_info is None  # a formatter would add the message back
+    for want in ("POST /v1/missing", "status 500", "RuntimeError", "in boom", "in _missing"):
+        assert want in text
+    # the stack shows source lines, never the values in them
+    for secret in (TOKEN, marker, rid, base64.b64encode(rid.encode()).decode(), "Bearer"):
+        assert secret not in text
+    assert logged(caplog, logging.DEBUG) == []
+
+
+def test_closed_connection_is_one_debug_line(server, monkeypatch, caplog):
+    from engram_runtime.server import Handler
+
+    def broken(self, code, body, ctype):
+        raise BrokenPipeError("the client is gone")
+
+    monkeypatch.setattr(Handler, "_send", broken)
+    marker = secrets.token_hex(12)
+    body = json.dumps({"keys": "nope", "note": marker}).encode()
+    post_drop = (b"POST /v1/drop HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "
+                 + TOKEN.encode() + b"\r\nContent-Type: application/json\r\n"
+                 + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        assert raw(server, post_drop) == b""
+        # a path that is not a route is the client's text and is not repeated
+        assert raw(server, get("/" + marker + "?token=" + TOKEN)) == b""
+        idle(server)
+    lines = [r.getMessage() for r in logged(caplog, logging.DEBUG)]
+    assert lines == [
+        "POST /v1/drop: connection closed, status not sent, BrokenPipeError",
+        "GET (no such route): connection closed, status not sent, BrokenPipeError",
+    ]
+    assert logged(caplog, logging.ERROR) == []
+
+
+def test_abandoned_encode_is_logged_at_debug_only(server, monkeypatch, caplog):
+    from engram_runtime.server import Handler
+
+    monkeypatch.setattr(Handler, "_gone", lambda self: True)
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        with pytest.raises((http.client.RemoteDisconnected, ConnectionError)):
+            encode(server, key(server, "left"), RECORDS[4])
+        idle(server)
+    assert [r.getMessage() for r in logged(caplog, logging.DEBUG)] == [
+        "POST /v1/encode: connection closed, status not sent, Cancelled"]
+    assert logged(caplog, logging.ERROR) == []
+    monkeypatch.undo()
+    assert missing(server, [key(server, "left")]) == [0]
 
 
 def raw(server, request: bytes) -> bytes:
