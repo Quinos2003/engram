@@ -5,6 +5,7 @@
     POST /v1/encode     JSON {"key", "text"}        -> one segment frame, kept under key
     POST /v1/missing    JSON {"keys"}               -> JSON {"missing": [indexes]}
     POST /v1/load       load envelope + one frame   -> JSON, segment kept under key
+    POST /v1/drop       JSON {"keys"}               -> JSON {"dropped": n}, keys forgotten
     POST /v1/generate   JSON {"segments" | "texts"} -> JSON
 
 Every request needs `Authorization: Bearer <token>`, must not carry an
@@ -208,7 +209,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._route({"/v1/encode": self._encode, "/v1/missing": self._missing,
-                     "/v1/load": self._load, "/v1/generate": self._generate})
+                     "/v1/load": self._load, "/v1/drop": self._drop,
+                     "/v1/generate": self._generate})
 
     # endpoints
 
@@ -259,6 +261,18 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError("too_large", f"over {srv.engine.limits.max_records} keys", 413)
         parsed = [parse_key(k) for k in keys]
         self._json(200, {"missing": srv.cache.missing(parsed)})
+
+    def _drop(self):
+        """Forget the named keys. One that is not held, or that names another
+        model, is not an error: the caller only needs it gone."""
+        srv = self.server
+        keys = self._json_body().get("keys")
+        if not isinstance(keys, list):
+            raise RequestError("bad_request", "keys must be a list")
+        if len(keys) > srv.engine.limits.max_records:
+            raise RequestError("too_large", f"over {srv.engine.limits.max_records} keys", 413)
+        parsed = [parse_key(k) for k in keys]  # all checked before any is dropped
+        self._json(200, {"dropped": srv.cache.drop(parsed)})
 
     def _load(self):
         srv = self.server
